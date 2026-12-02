@@ -4,6 +4,7 @@ import csv
 from io import BytesIO, StringIO
 from pathlib import PurePosixPath
 import re
+from urllib.parse import urlsplit
 from zipfile import BadZipFile, ZipFile
 
 from lxml import etree
@@ -19,7 +20,7 @@ XML = {"xml", "rels"}
 DANGEROUS_XML = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)|\x00", re.I)
 ACTIVE_PDF = {"/JavaScript", "/JS", "/Launch", "/EmbeddedFiles", "/XFA", "/RichMedia",
               "/SubmitForm", "/ImportData", "/GoToR", "/GoToE", "/Sound", "/Movie",
-              "/Rendition", "/FileAttachment"}
+              "/Rendition", "/FileAttachment", "/AA"}
 
 
 class DocumentError(ValueError):
@@ -154,9 +155,34 @@ def pdf_reader(raw, limits, *, active=True):
 PDF_FLATTEN = "PDF содержит поля формы или аннотации. Сохрани плоскую копию и проверь, что значения видны."
 
 
-def pdf_has_annotations(reader):
-    return bool(reader.root_object.get("/AcroForm") or
-                any("/Annots" in page and page["/Annots"] for page in reader.pages))
+def passive_link(annotation):
+    if (not isinstance(annotation, DictionaryObject) or annotation.get("/Subtype") != "/Link"
+            or any(key in annotation for key in ("/AP", "/AS", "/BS", "/Dest"))
+            or annotation.get("/Border") != [0, 0, 0] or "/A" not in annotation):
+        return False
+    action = annotation["/A"]
+    if not isinstance(action, DictionaryObject) or action.get("/S") != "/URI" or set(action) - {"/S", "/URI", "/Type"}:
+        return False
+    url = action.get("/URI")
+    if not isinstance(url, str) or not url.isascii() or any(ch.isspace() or not ch.isprintable() for ch in url):
+        return False
+    try:
+        target = urlsplit(url)
+        return target.scheme == "https" and bool(target.hostname) and target.username is None
+    except ValueError:
+        return False
+
+
+def pdf_annotation_policy(reader):
+    if reader.root_object.get("/AcroForm"):
+        return "flatten"
+    links = False
+    for page in reader.pages:
+        for entry in (page["/Annots"] if "/Annots" in page else ()):
+            if not passive_link(entry.get_object()):
+                return "flatten"
+            links = True
+    return "links" if links else "plain"
 
 
 def detect(raw, limits: Limits, hint=""):

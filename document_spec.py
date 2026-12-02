@@ -123,3 +123,6 @@ OPERATIONS = {
     "ocr_word": operation("Распознать текст в Word", "ocr", IMAGE_KINDS | PDF, "ocr", notice=OCR_NOTICE),
     "ocr_pdf": operation("Создать PDF с поиском", "ocr", IMAGE_KINDS | PDF, "ocr", notice=OCR_NOTICE),
 }
+
+PDF_LINK_READS = frozenset({"pdf_text", "pdf_word", "pdf_png", "pdf_jpg", "ocr_txt", "ocr_word"})
+PDF_LINK_NOTICE = "PDF содержит обычные HTTPS-ссылки. Доступно чтение и экспорт изображений без открытия ссылок."

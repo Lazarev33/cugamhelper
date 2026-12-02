@@ -17,6 +17,7 @@ from docx import Document
 from openpyxl import Workbook, load_workbook
 from PIL import Image, ImageDraw, ImageFont, ImageCms, ImageChops, ImageOps, ImageStat
 from pypdf import PdfReader, PdfWriter
+from pypdf.generic import DictionaryObject, NameObject, TextStringObject
 from reportlab.pdfgen.canvas import Canvas
 
 from document_bot import choices
@@ -116,6 +117,95 @@ def open_document(text, *, slides=False):
 
 
 class DocumentEngineTests(unittest.TestCase):
+    def test_ac002_passive_https_link_allows_text_and_raster_exports(self):
+        from document_bot import choices
+        for linked in (False, True):
+            source = BytesIO()
+            canvas = Canvas(source)
+            canvas.drawString(50, 100, "Warehouse control sheet")
+            if linked:
+                canvas.linkURL("https://example.invalid/test", (48, 96, 190, 110), thickness=0)
+            canvas.showPage()
+            canvas.save()
+            data = source.getvalue()
+            metadata = execute({"op":"inspect"}, [data])["files"][0]
+            self.assertEqual(bool(metadata.get("safe_reads_only")), linked)
+            self.assertNotIn("restriction", metadata)
+            options = dict(choices(DEFAULT_FEATURES, ["pdf"], {}, safe_reads_only=linked))
+            self.assertIn("pdf_png", options)
+            self.assertEqual("pdf_rotate" in options, not linked)
+            _, text, _ = job("pdf_text", data)
+            self.assertEqual(text.decode().strip(), "Warehouse control sheet")
+            _, png, count = job("pdf_png", data)
+            with Image.open(BytesIO(png)) as frame:
+                self.assertEqual(count, 1)
+                self.assertLess(frame.convert("L").getextrema()[0], 128)
+            rotated = execute({"op":"pdf_rotate","options":{"rotation":90}}, [data])
+            self.assertEqual("error" in rotated, linked)
+
+    def test_ac002_visible_links_and_active_actions_not_allowed_on_fast_path(self):
+        for url, border in (("https://example.invalid/test", 2), ("file:///example", 0)):
+            source = BytesIO()
+            canvas = Canvas(source)
+            canvas.drawString(50, 100, "Text")
+            canvas.linkURL(url, (48, 96, 190, 110), thickness=border)
+            canvas.showPage()
+            canvas.save()
+            self.assertIn("restriction", execute({"op":"inspect"}, [source.getvalue()])["files"][0])
+            self.assertIn("error", execute({"op":"pdf_png"}, [source.getvalue()]))
+        source = BytesIO()
+        writer = PdfWriter(clone_from=BytesIO(pdf("Text")))
+        writer.root_object[NameObject("/OpenAction")] = DictionaryObject({
+            NameObject("/S"): NameObject("/JavaScript"),
+            NameObject("/JS"): TextStringObject("/* Synthetic action, never executed */"),
+        })
+        writer.write(source)
+        self.assertIn("активное действие", execute({"op":"pdf_text"}, [source.getvalue()])["error"])
+
+    def ac003_book(self):
+        book = Workbook()
+        sheet = book.active
+        sheet["A1"], sheet["IW1"] = "WAREHOUSE-RANGE", "OUTSIDE-RANGE"
+        source = BytesIO()
+        book.save(source)
+        return source.getvalue()
+
+    def test_ac003_bounded_range_replaces_whole_wide_sheet(self):
+        source = self.ac003_book()
+        with self.assertRaisesRegex(DocumentError, "превышает предел"):
+            excel_pdf_source(source, {}, Limits())
+        prepared = excel_pdf_source(source, {"range":"A1:C4"}, Limits())
+        result = load_workbook(BytesIO(prepared), data_only=True).active
+        self.assertEqual((result.max_row, result.max_column, result["A1"].value), (1,1,"WAREHOUSE-RANGE"))
+        self.assertEqual(result.print_area, "'Sheet'!$A$1:$C$4")
+        self.assertIsNone(result["IW1"].value)
+        book = load_workbook(BytesIO(source))
+        book.active["IW1"] = "=1+2"
+        book.active["A2"] = "=3+4"
+        transformed = BytesIO()
+        book.save(transformed)
+        excel_pdf_source(transformed.getvalue(), {"range":"A1:C1"}, Limits())
+        with self.assertRaisesRegex(DocumentError, "A2: формула без сохранённого"):
+            excel_pdf_source(transformed.getvalue(), {"range":"A1:C4"}, Limits())
+
+    def test_ac003_small_range_does_not_bypass_original_sheet_budget(self):
+        book = Workbook(write_only=True)
+        sheet = book.create_sheet()
+        for _ in range(601):
+            sheet.append(range(100))
+        stream = BytesIO()
+        book.save(stream)
+        with self.assertRaisesRegex(DocumentError, "Количество ячеек исходного листа"):
+            excel_pdf_source(stream.getvalue(), {"range":"A1:C4"}, Limits())
+
+    @unittest.skipUnless("xlsx" in capabilities()["office"], "Нужен LibreOffice Calc")
+    def test_ac003_calc_renders_only_selected_range(self):
+        _, printed, count = job("office_pdf", self.ac003_book(), range="A1:C4")
+        self.assertEqual(count, 1)
+        text = PdfReader(BytesIO(printed)).pages[0].extract_text()
+        self.assertIn("WAREHOUSE-RANGE", text)
+        self.assertNotIn("OUTSIDE-RANGE", text)
+
     def test_pdf_forms_and_annotations_are_rejected_before_conversion(self):
         for structure in ("form", "annotation"):
             output = BytesIO()

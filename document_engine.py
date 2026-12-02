@@ -14,8 +14,8 @@ from pypdf.errors import PdfReadError
 from document_media import (JOBS, OutputLimit, images_pdf, word_images, word_text, text_pdf, write_pdf,
                             rendered, selected, zip_files, photo_frames, encode_image, image_transform)
 from document_office import capabilities, excel_export, csv_xlsx, word_export, office_temp_pdf, ocr_frames
-from document_spec import OPERATIONS, IMAGE_KINDS, limits_from, MAX_RESPONSE
-from document_validation import (MIB, detect, pdf_reader, pdf_has_annotations, PDF_FLATTEN,
+from document_spec import OPERATIONS, IMAGE_KINDS, limits_from, MAX_RESPONSE, PDF_LINK_READS
+from document_validation import (MIB, detect, pdf_reader, pdf_annotation_policy, PDF_FLATTEN,
                                  decode_text, require, DocumentError)
 
 
@@ -59,7 +59,9 @@ def permits(operation, kind, caps):
 def pdf_operation(raws, operation, opts, limits, deadline):
     raw = raws[0]
     readers = [pdf_reader(value, limits) for value in raws]
-    require(not any(pdf_has_annotations(item) for item in readers), PDF_FLATTEN)
+    for item in readers:
+        policy = pdf_annotation_policy(item)
+        require(policy == "plain" or (policy == "links" and operation in PDF_LINK_READS), PDF_FLATTEN)
     reader = readers[0]
     count = len(reader.pages)
     indices = selected(opts.get("pages"), count)
@@ -183,8 +185,12 @@ def execute(request, raws):
         if opcode == "inspect":
             files = [{"kind": kind, "pages": pages} for kind, pages in identified]
             for item, raw in zip(files, raws):
-                if item["kind"] == "pdf" and pdf_has_annotations(pdf_reader(raw, limits)):
-                    item["restriction"] = PDF_FLATTEN
+                if item["kind"] == "pdf":
+                    policy = pdf_annotation_policy(pdf_reader(raw, limits))
+                    if policy == "flatten":
+                        item["restriction"] = PDF_FLATTEN
+                    elif policy == "links":
+                        item["safe_reads_only"] = True
             return {"files": files, "capabilities": caps}
         kinds = [kind for kind, _ in identified]
         require(opcode in OPERATIONS and all(permits(opcode, kind, caps) for kind in kinds)

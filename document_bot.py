@@ -18,7 +18,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import BufferedInputFile, InlineKeyboardMarkup, InlineKeyboardButton, Message
 
 from document_ipc import exchange
-from document_spec import OPERATIONS, load_limits
+from document_spec import OPERATIONS, load_limits, PDF_LINK_READS, PDF_LINK_NOTICE
 from protection import send_permission
 
 MIB = 1024**2
@@ -67,9 +67,11 @@ def source(message):
             "album": message.media_group_id}
 
 
-def choices(features, kinds, caps):
+def choices(features, kinds, caps, *, safe_reads_only=False):
     formats = set(kinds)
     for code, op in OPERATIONS.items():
+        if safe_reads_only and code not in PDF_LINK_READS:
+            continue
         if not features.enabled(op.flag) or (len(kinds) > 1 and not op.multiple) or not formats <= op.kinds:
             continue
         if code == "pdf_merge" and len(kinds) < 2:
@@ -323,12 +325,15 @@ def register(dp):
 
     async def show_actions(message, data, guard):
         rows = [(op.name, f"dc:{data['nonce']}:op.{name}")
-                for name, op in choices(guard.features, data["kinds"], data["caps"])]
+                for name, op in choices(guard.features, data["kinds"], data["caps"],
+                                        safe_reads_only=data.get("safe_reads_only", False))]
         summary = ", ".join(kind.upper() for kind in data["kinds"])
         excerpt = f"Подтверждённый формат: {summary}.\n" + (
             "Выбери действие." if rows else "Подходящих операций нет. Проверь настройки и доступность движков.")
         if data["caps"].get("languages"):
             excerpt += "\nЯзыки OCR: " + ", ".join(data["caps"]["languages"]) + "."
+        if data.get("safe_reads_only"):
+            excerpt += "\n" + PDF_LINK_NOTICE
         await message.answer(excerpt, reply_markup=keyboard(
             *rows, button(data, "Добавить ещё / состав", "arrange"), button(data, "Отмена", "cancel")))
 
@@ -378,7 +383,8 @@ def register(dp):
             return
         if command.startswith("op.") and data.get("kinds"):
             operation = command[3:]
-            if operation not in dict(choices(guard.features, data["kinds"], data["caps"])):
+            if operation not in dict(choices(guard.features, data["kinds"], data["caps"],
+                                             safe_reads_only=data.get("safe_reads_only", False))):
                 await query.answer("Действие недоступно.")
                 return
             locale = "+".join(data["caps"].get("languages", []))
@@ -421,7 +427,8 @@ def register(dp):
             return
         op = "inspect" if command == "inspect" else data.get("operation")
         if op != "inspect" and (
-                not data.get("kinds") or op not in dict(choices(guard.features, data["kinds"], data["caps"]))):
+                not data.get("kinds") or op not in dict(choices(guard.features, data["kinds"], data["caps"],
+                                                               safe_reads_only=data.get("safe_reads_only", False)))):
             await query.answer("Действие недоступно.")
             return
         required = {"pdf_extract":"pages", "pdf_remove":"pages", "pdf_order":"pages",
@@ -498,6 +505,7 @@ def register(dp):
                         alive = True
                         return
                     data["kinds"] = [item["kind"] for item in reply["files"]]
+                    data["safe_reads_only"] = any(item.get("safe_reads_only") for item in reply["files"])
                     data["caps"] = reply["capabilities"]
                     await state.set_state(DocumentFlow.options)
                     await state.set_data(data)

@@ -102,7 +102,7 @@ def office_temp_pdf(raw, kind, opts, limits, deadline):
             '<prop oor:name="Link" oor:op="fuse"><value>0</value></prop></item></oor:items>',
             encoding="utf-8")
         source = folder / ("input." + kind)
-        source.write_bytes(excel_pdf_source(raw, opts, limits) if kind == "xlsx" else raw)
+        source.write_bytes(excel_pdf_source(raw, opts, limits, deadline=deadline) if kind == "xlsx" else raw)
         filter_name = FILTERS[kind] + "_pdf_Export"
         run_tool([LO, "-env:UserInstallation=" + profile.as_uri(), "--headless", "--nologo", "--nodefault",
                   "--norestore", "--nolockcheck", "--convert-to", "pdf:" + filter_name, "--outdir", folder, source],
@@ -146,16 +146,29 @@ def cells_bounds(sheet, opts):
 XL_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 
 
-def require_formula_cache(archive, sheet, bounds, deadline):
-    a, b, c, d = bounds
+def require_formula_cache(archive, sheet, bounds, deadline, *, count_cells=False):
+    a, b, c, d = bounds or (1, 1, 0, 0)
+    total = merged_total = 0
     # Кеш пустого строкового результата сериализуется как t=str и присутствующий v.
     with archive.open(sheet._worksheet_path) as source:
         for _, row in iterparse(source, events=("end",)):
+            if count_cells and row.tag == XL_NS + "mergeCell":
+                rect = range_boundaries(row.get("ref", ""))
+                x1, y1, x2, y2 = rect
+                require(all(value is not None for value in rect) and x2 >= x1 and y2 >= y1,
+                        "Повреждён диапазон объединённых ячеек Excel.")
+                merged_total += (x2 - x1 + 1) * (y2 - y1 + 1)
+                require(merged_total <= 60000, "Объединённые ячейки исходного листа превышают предел.")
             if row.tag != XL_NS + "row":
                 continue
             require(monotonic() < deadline, "Истёк срок проверки сохранённых значений Excel.")
             for cell in row:
-                if cell.tag != XL_NS + "c" or cell.find(XL_NS + "f") is None:
+                if cell.tag != XL_NS + "c":
+                    continue
+                if count_cells:
+                    total += 1
+                    require(total <= 60000, "Количество ячеек исходного листа превышает предел.")
+                if bounds is None or cell.find(XL_NS + "f") is None:
                     continue
                 address = cell.get("r")
                 require(address, "Формула Excel не содержит адрес ячейки.")
@@ -168,20 +181,34 @@ def require_formula_cache(archive, sheet, bounds, deadline):
             row.clear()
 
 
-def excel_pdf_source(raw, opts, limits):
+def excel_pdf_source(raw, opts, limits, *, deadline=None):
     # Читаются только значения из кэша. Формулы и внешние связи не попадают в LibreOffice.
     raw_book = load_workbook(BytesIO(raw), read_only=True, keep_links=False)
+    try:
+        chosen = selected_sheets(raw_book, opts, printing=True)
+        deadline = deadline if deadline is not None else monotonic() + limits.timeout
+        scope = {sheet.title: cells_bounds(sheet, opts) for sheet in chosen}
+        with ZipFile(BytesIO(raw)) as archive:
+            for sheet in raw_book.worksheets:
+                require_formula_cache(archive, sheet, scope.get(sheet.title), deadline, count_cells=True)
+    finally:
+        raw_book.close()
     data = load_workbook(BytesIO(raw), keep_links=False, data_only=True)
     try:
-        chosen = selected_sheets(data, opts, printing=True)
-        deadline = monotonic() + limits.timeout
-        with ZipFile(BytesIO(raw)) as archive:
-            for sheet in chosen:
-                # LibreOffice получает весь лист, включая ячейки за областью печати.
-                require_formula_cache(archive, raw_book[sheet.title], cells_bounds(sheet, {}), deadline)
+        chosen = [data[name] for name in scope]
         for sheet in chosen:
-            cells_bounds(sheet, opts)
+            require(monotonic() < deadline, "Истёк срок подготовки выбранного диапазона Excel.")
             if opts.get("range"):
+                a, b, c, d = scope[sheet.title]
+                for merged in list(sheet.merged_cells.ranges):
+                    if merged.max_col < a or c < merged.min_col or merged.max_row < b or d < merged.min_row:
+                        sheet.unmerge_cells(str(merged))
+                    else:
+                        require(a <= merged.min_col <= merged.max_col <= c and b <= merged.min_row <= merged.max_row <= d,
+                                "Диапазон пересекает границу объединённых ячеек. Выбери их целиком.")
+                for y, x in tuple(sheet._cells):
+                    if not (a <= x <= c and b <= y <= d):
+                        del sheet._cells[y, x]
                 sheet.print_area = opts["range"]
             if opts.get("orientation") in {"landscape", "portrait"}:
                 sheet.page_setup.orientation = opts["orientation"]
@@ -198,7 +225,6 @@ def excel_pdf_source(raw, opts, limits):
             MemoryExcelWriter(data, ZipFile(output, "w", ZIP_DEFLATED)).save()
             return output.getvalue()
     finally:
-        raw_book.close()
         data.close()
 
 

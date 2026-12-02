@@ -320,6 +320,7 @@ class Source:
         align = plan is not None
         expected_cells = {}
         summary = None
+        discrepancies = set()
         lists=[[group[i] for i in ix] for group,ix in zip(self.groups,orders)]
         if not self.table:
             if self.kind=="text": return lists
@@ -345,6 +346,39 @@ class Source:
                                           if cell.column - 1 not in cols and
                                           (cell.value is not None or cell.comment or cell.hyperlink)), default=self.start)
                     extra_start = max(last_untouched, max(self.positions[0], default=self.start - 1) + 1)
+                    areas = list(self.sheet._print_area.ranges)
+                    left, right = 1, width
+                    if areas:
+                        if len(areas) != 1:
+                            raise ValueError("Для отчёта задай одну прямоугольную область печати.")
+                        left, right = areas[0].min_col, areas[0].max_col
+                        if left != 1 or not all(left <= col + 1 <= right for col in (self.a, *cols)):
+                            raise ValueError("Область печати должна включать столбец A для сводки и все столбцы сверки.")
+                    # Эталон закрепляет общую строку. Лишняя запись переносит размерность
+                    # своей исходной строки. Пустая позиция назначения ей ничего не передаёт.
+                    extra_dimensions = [copy(self.sheet.row_dimensions.get(self.positions[1][idx] + 1)) for idx in extra]
+                    references = set(self.positions[0])
+                    for source in self.positions[1]:
+                        if source not in references and not any(
+                                cell.value is not None or cell.comment or cell.hyperlink
+                                for col, cell in enumerate(self.rows[source]) if col not in cols):
+                            self.sheet.row_dimensions.pop(source + 1, None)
+                    for row, dimension in enumerate(extra_dimensions, extra_start + 1):
+                        self.sheet.row_dimensions.pop(row, None)
+                        if dimension is not None:
+                            dimension.index = row
+                            self.sheet.row_dimensions[row] = dimension
+                    discrepancies.update(dest + 1 for dest, idx in zip(self.positions[0], matched) if idx is None)
+                    discrepancies.update(range(extra_start + 1, extra_start + len(extra) + 1))
+                    for row in discrepancies:
+                        dimension = self.sheet.row_dimensions.get(row)
+                        if dimension is not None:
+                            dimension.hidden = dimension.collapsed = False
+                            dimension.outlineLevel = 0
+                            if dimension.height == 0:
+                                dimension.height = None
+                            if not dict(dimension):
+                                del self.sheet.row_dimensions[row]
                 for j,idx in enumerate(extra,extra_start): moves[j]=self.positions[1][idx]
                 check=[self.groups[1][i] for i in matched if i is not None]+[self.groups[1][i] for i in extra]
                 if Counter(check)!=Counter(self.groups[1]):raise ValueError("Ошибка сопоставления.")
@@ -365,7 +399,7 @@ class Source:
                     summary = style_report(self.sheet, width, self.a, self.b, self.link, matched, extra,
                                            self.positions[0], extra_start)
                     last_column = get_column_letter(width)
-                    self.sheet.print_area = f"A1:{last_column}{self.sheet.max_row}"
+                    self.sheet.print_area = f"A1:{get_column_letter(right)}{self.sheet.max_row}"
                     if self.sheet.print_title_rows:
                         self.sheet.print_title_rows = f"1:{REPORT_HEADER}"
                     if self.sheet.auto_filter.ref:
@@ -392,6 +426,9 @@ class Source:
                         reopened.print_area != self.sheet.print_area or
                         reopened.print_title_rows != self.sheet.print_title_rows or
                         reopened.auto_filter.ref != self.sheet.auto_filter.ref or
+                        any((dim := reopened.row_dimensions.get(row)) is not None and
+                            (dim.hidden or dim.height == 0 or dim.outlineLevel or dim.collapsed)
+                            for row in discrepancies) or
                         {idx: dict(dim) for idx, dim in reopened.row_dimensions.items()} !=
                         {idx: dict(dim) for idx, dim in self.sheet.row_dimensions.items()} or
                         reopened.freeze_panes != "A10" or any(cell.value is not None for cell in reopened[8])):

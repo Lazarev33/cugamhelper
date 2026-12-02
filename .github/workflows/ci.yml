@@ -73,6 +73,14 @@ jobs:
           output="$RUNNER_TEMP/cugam-workers.log"
           python -c 'from document_office import capabilities; from document_media import FONT; c=capabilities(); assert set(c["office"]) == {"docx", "xlsx", "pptx", "odt", "odp"} and {"rus", "eng"} <= set(c["languages"]) and FONT.is_file(), c'
           python -m unittest -v \
+            test_warehouse.ProcessingTests.test_ac001_original_hidden_row_and_print_boundary \
+            test_warehouse.ProcessingTests.test_ac001_discrepancies_and_source_dimensions \
+            test_warehouse.ProcessingTests.test_ac001_calc_print_shows_extra_without_excluded_notes \
+            test_document_center.DocumentEngineTests.test_ac002_passive_https_link_allows_text_and_raster_exports \
+            test_document_center.DocumentEngineTests.test_ac002_visible_links_and_active_actions_not_allowed_on_fast_path \
+            test_document_center.DocumentEngineTests.test_ac003_calc_renders_only_selected_range \
+            test_document_center.DocumentEngineTests.test_ac003_small_range_does_not_bypass_original_sheet_budget \
+            test_document_center.DocumentEngineTests.test_xlsx_text_distinguishes_formula_caches \
             test_document_center.DocumentEngineTests.test_local_office_documents \
             test_document_center.DocumentEngineTests.test_ocr_languages_and_searchable_result \
             test_document_center.DocumentEngineTests.test_large_photo_album_keeps_original_dct_and_fits_default_limits \
@@ -130,6 +138,6 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: v3.2.3-test-signed-installation
+          name: v3.2.3-acceptance-recovery-test-signed
           path: ${{ runner.temp }}/cugam-deployment-candidate/
           if-no-files-found: warn

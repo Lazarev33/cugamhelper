@@ -13,10 +13,14 @@ from aiogram.fsm.storage.base import StorageKey
 from docx import Document
 from lxml import etree
 from openpyxl import Workbook,load_workbook
+from openpyxl.worksheet.filters import FilterColumn, Filters
 from openpyxl.xml.constants import SHEET_MAIN_NS, SHEET_DRAWING_NS, REL_NS, PKG_REL_NS
+from pypdf import PdfReader
 from test_bot import TelegramCase, dp
 from dialogs import DialogStorage
-from document_office import LO, capabilities, run_tool
+from document_office import LO, capabilities, office_temp_pdf, run_tool
+from document_media import rendered
+from document_spec import Limits
 from warehouse import blocks,compare,order
 from warehouse_bot import Data
 from warehouse_files import process,inspect_zip
@@ -61,6 +65,82 @@ def workbook_with_drawing(book, *, absolute=False, children="", resource=None, p
 
 
 class ProcessingTests(unittest.TestCase):
+    def audit_alignment(self, book):
+        raw = saved(book) if isinstance(book, Workbook) else book
+        result = process({"mode": "align", "limit": 30, "items": [item("xlsx", raw, a="A", b="B", link="C")]})
+        raw = b64decode(result["outputs"][0]["data"])
+        return raw, load_workbook(BytesIO(raw)).active
+
+    def extra_017_report(self):
+        book = Workbook()
+        sheet = book.active
+        sheet.append(("A", "A", "first", "office note"))
+        sheet.append((None, None, None, None))
+        sheet.append((None, "EXTRA-017", "visible extra"))
+        sheet.row_dimensions[2].hidden = True
+        sheet.print_area = "A1:C3"
+        return self.audit_alignment(book)
+
+    def test_ac001_original_hidden_row_and_print_boundary(self):
+        raw, view = self.extra_017_report()
+        for _ in range(2):
+            self.assertEqual((view["B6"].value, view["B11"].value, view["C11"].value),
+                             (1, "EXTRA-017", "visible extra"))
+            self.assertFalse(view.row_dimensions[11].hidden)
+            self.assertEqual(view["D10"].value, "office note")
+            self.assertEqual(view.print_area, f"'Sheet'!$A$1:$C${view.max_row}")
+            self.assertEqual(sum(cell.value == "ОТЧЁТ О СВЕРКЕ" for cell in view["A"]), 1)
+            raw, view = self.audit_alignment(raw)
+
+    def test_ac001_discrepancies_and_source_dimensions(self):
+        book = Workbook()
+        sheet = book.active
+        for row in (("DUP","DUP","one"), ("DUP",None,None), ("MATCH","MATCH","three"),
+                    (None,"EXTRA-017","four"), (None,"EXTRA-017","five")):
+            sheet.append(row)
+        sheet.row_dimensions[2].hidden = sheet.row_dimensions[3].hidden = sheet.row_dimensions[4].hidden = True
+        sheet.row_dimensions[4].height = 28
+        sheet.row_dimensions[5].height = 32
+        for i in (2, 3, 4):
+            sheet.row_dimensions[i].outlineLevel = 1
+        sheet.row_dimensions[5].collapsed = True
+        sheet.auto_filter.ref = "A1:C5"
+        sheet.print_area = "A1:C5"
+        raw, view = self.audit_alignment(book)
+        for _ in range(2):
+            self.assertEqual((view["B5"].value, view["B6"].value), (1, 2))
+            self.assertEqual([tuple(cell.value for cell in view[i][:3]) for i in (11,13,14)],
+                             [("DUP",None,None), (None,"EXTRA-017","four"), (None,"EXTRA-017","five")])
+            for i in (11,13,14):
+                row = view.row_dimensions[i]
+                self.assertEqual((row.hidden,row.outlineLevel,row.collapsed), (False,0,False))
+            self.assertTrue(view.row_dimensions[12].hidden)
+            self.assertEqual((view.row_dimensions[13].height, view.row_dimensions[14].height), (28,32))
+            self.assertEqual(view.auto_filter.ref, "A9:C14")
+            raw, view = self.audit_alignment(raw)
+        sheet.auto_filter.filterColumn.append(FilterColumn(colId=1, filters=Filters(filter=["DUP"])))
+        with self.assertRaisesRegex(ValueError, "без фильтров"):
+            self.audit_alignment(book)
+        sheet.auto_filter.filterColumn.clear()
+        sheet.print_area = "A1:B5"
+        with self.assertRaisesRegex(ValueError, "все столбцы сверки"):
+            self.audit_alignment(book)
+
+    @unittest.skipUnless("xlsx" in capabilities()["office"], "Нужен LibreOffice Calc")
+    def test_ac001_calc_print_shows_extra_without_excluded_notes(self):
+        raw, _ = self.extra_017_report()
+        for _ in range(2):
+            limits = Limits()
+            printed = office_temp_pdf(raw, "xlsx", {"fit": True}, limits, monotonic() + limits.timeout)
+            pages = PdfReader(BytesIO(printed)).pages
+            text = " ".join(" ".join(page.extract_text().split()) for page in pages)
+            self.assertIn("EXTRA-017", text)
+            self.assertIn("visible extra", text)
+            self.assertNotIn("office note", text)
+            for frame in rendered(printed, range(len(pages)), limits, dpi=72):
+                self.assertLess(frame.convert("L").getextrema()[0], 128)
+            raw, _ = self.audit_alignment(raw)
+
     def test_alignment_print_ranges_and_row_properties_reopen_and_repeat(self):
         book = Workbook()
         sheet = book.active
