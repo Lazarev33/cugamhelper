@@ -104,7 +104,7 @@ def office_temp_pdf(raw, kind, opts, limits, deadline):
         source.write_bytes(excel_pdf_source(raw, opts, limits) if kind == "xlsx" else raw)
         filter_name = FILTERS[kind] + "_pdf_Export"
         run_tool([LO, "-env:UserInstallation=" + profile.as_uri(), "--headless", "--nologo", "--nodefault",
-                  "--norestore", "--convert-to", "pdf:" + filter_name, "--outdir", folder, source],
+                  "--norestore", "--nolockcheck", "--convert-to", "pdf:" + filter_name, "--outdir", folder, source],
                  folder, deadline, profile_limit=limits.profile_mib * MIB)
         return read_result(folder / "input.pdf", limits.output_mib * MIB)
 

@@ -26,7 +26,7 @@ jobs:
         if: matrix.python == '3.12'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc libreoffice-impress tesseract-ocr-eng tesseract-ocr-rus fonts-dejavu-core
+          sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc libreoffice-impress tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus fonts-dejavu-core
       - run: bash -n install.sh tooling/isolation_ci.sh
       - run: python -m unittest discover -v
       - run: python -m compileall -q .

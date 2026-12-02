@@ -82,9 +82,10 @@ python - <<'PY'
 import asyncio
 from base64 import b64decode
 from io import BytesIO
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 from pypdf import PdfReader
 from document_ipc import exchange
+from document_media import FONT
 from test_document_center import office_samples
 
 async def main():
@@ -100,6 +101,17 @@ async def main():
         pages = PdfReader(BytesIO(b64decode(answer["content"]))).pages
         assert len(pages) == 1 and "SYNTHETIC" in pages[0].extract_text(), kind
     print("CONVERT_SOCKET_IPC_AND_OFFICE_OK")
+    await asyncio.sleep(0.4)
+    scan = BytesIO()
+    with Image.new("RGB", (1300, 150), "white") as frame:
+        ImageDraw.Draw(frame).text((25, 35), "ТЕКСТ SAMPLE 071", fill="black",
+                                  font=ImageFont.truetype(str(FONT), 66))
+        frame.save(scan, "PNG")
+    answer = await exchange({"op":"ocr_pdf", "options":{"lang":"rus+eng"}}, [scan.getvalue()], 40)
+    assert answer.get("format") == "pdf", answer.get("error")
+    pages = PdfReader(BytesIO(b64decode(answer["content"]))).pages
+    assert len(pages) == 1 and "SAMPLE 071" in pages[0].extract_text(), "OCR text layer"
+    print("CONVERT_ISOLATED_OCR_OK")
 
 asyncio.run(main())
 PY

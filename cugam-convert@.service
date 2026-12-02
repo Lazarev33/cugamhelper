@@ -22,7 +22,10 @@ RestrictNamespaces=yes
 RestrictSUIDSGID=yes
 CapabilityBoundingSet=
 SystemCallArchitectures=native
-SystemCallFilter=~@mount socket socketpair connect bind listen accept accept4
+RestrictAddressFamilies=AF_UNIX
+# LibreOffice запускает локальную службу в приватном tmpfs. Исходящие соединения
+# и датаграммы запрещены, вход для задания передаётся готовым fd от systemd.
+SystemCallFilter=~@mount connect sendto sendmsg sendmmsg io_uring_setup io_uring_enter io_uring_register
 SystemCallErrorNumber=EPERM
 InaccessiblePaths=-/etc/tg-number-cleaner -/var/lib/tg-number-cleaner -/var/backups/tg-number-cleaner -/run/tg-number-cleaner
 TemporaryFileSystem=/tmp:rw,nosuid,nodev,noexec,size=48M,mode=1777

@@ -84,7 +84,29 @@ def office_samples():
                          '<p:spPr><a:xfrm><a:off x="250000" y="250000"/><a:ext cx="5000000" cy="900000"/></a:xfrm>'
                          '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>'
                          f'<a:p><a:r><a:rPr sz="2200"/><a:t>{name}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>')
-    return {"docx":docx.getvalue(), "xlsx":xlsx.getvalue(), "pptx":pptx.getvalue()}
+    return {"docx":docx.getvalue(), "xlsx":xlsx.getvalue(), "pptx":pptx.getvalue(),
+            "odt":open_document(name), "odp":open_document(name, slides=True)}
+
+
+def open_document(text, *, slides=False):
+    kind = "presentation" if slides else "text"
+    mime = "application/vnd.oasis.opendocument." + kind
+    manifest = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"
+    ns = "urn:oasis:names:tc:opendocument:xmlns:"
+    content = (f'<draw:page draw:name="Test"><draw:frame svg:x="1cm" svg:y="1cm" svg:width="18cm" '
+               f'svg:height="4cm"><draw:text-box><text:p>{text}</text:p></draw:text-box></draw:frame></draw:page>'
+               if slides else f"<text:p>{text}</text:p>")
+    data = BytesIO()
+    with ZipFile(data, "w") as archive:
+        archive.writestr("mimetype", mime)
+        archive.writestr("META-INF/manifest.xml", f'<manifest:manifest xmlns:manifest="{manifest}" manifest:version="1.2">'
+                         f'<manifest:file-entry manifest:full-path="/" manifest:media-type="{mime}"/>'
+                         '<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>'
+                         '</manifest:manifest>')
+        archive.writestr("content.xml", f'<office:document-content xmlns:office="{ns}office:1.0" office:version="1.2" '
+                         f'xmlns:text="{ns}text:1.0" xmlns:draw="{ns}drawing:1.0" xmlns:svg="{ns}svg-compatible:1.0">'
+                         f'<office:body><office:{kind}>{content}</office:{kind}></office:body></office:document-content>')
+    return data.getvalue()
 
 
 class DocumentEngineTests(unittest.TestCase):

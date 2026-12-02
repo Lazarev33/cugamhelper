@@ -17,10 +17,22 @@ for where in (
     raise AssertionError("Файл доступен worker: " + where)
 try:
     socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-except PermissionError:
-    pass
+except OSError as exc:
+    assert exc.errno in {1, 13, 97}
 else:
     raise AssertionError("Worker может открыть сетевой сокет")
+if len(sys.argv) == 2:
+    for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+        with socket.socket(socket.AF_UNIX, kind) as probe:
+            try:
+                if kind == socket.SOCK_STREAM:
+                    probe.connect("/tmp/absent-isolation-probe.sock")
+                else:
+                    probe.sendto(b"probe", "/tmp/absent-isolation-probe.sock")
+            except PermissionError:
+                pass
+            else:
+                raise AssertionError("Worker может отправлять данные на внешний Unix-сокет")
 for where in ("/opt/tg-number-cleaner/forbidden", "/var/lib/payload-synthetic"):
     try:
         Path(where).write_text("SYNTHETIC")
