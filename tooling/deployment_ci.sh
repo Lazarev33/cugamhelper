@@ -6,6 +6,10 @@ test "${RUNNER_ENVIRONMENT:-}" = github-hosted
 test "$(ps -p 1 -o comm=)" = systemd
 test "$(id -u)" -ne 0
 bundle=$(realpath "$1")
+grep '^PRETTY_NAME=' /etc/os-release
+systemctl --version | head -n 1
+/usr/bin/python3 --version
+sha256sum "$bundle"/Cugam-Helper.zip
 legacy_revision=61481419841e8e65e86de8b7bdfd6269871a7bb2
 app=/opt/tg-number-cleaner
 releases=/opt/tg-number-cleaner-releases

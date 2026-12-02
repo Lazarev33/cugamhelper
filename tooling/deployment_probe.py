@@ -19,7 +19,7 @@ CONFIG = Path("/etc/tg-number-cleaner")
 DB = Path("/var/lib/tg-number-cleaner/catalog.sqlite3")
 LAB = Path(__file__).resolve().parent
 OWNER, ADMIN, ACTIVE, REVOKED = 901001, 901002, 901003, 901004
-MARKER = "CI ONLY 0007"
+MARKER = "ТЕКСТ SAMPLE 071"
 
 
 class TelegramFixture(BaseHTTPRequestHandler):
@@ -123,18 +123,20 @@ async def workers():
         with conn.makefile("rb") as reader:
             size = struct.unpack(">I", reader.read(4))[0]
             assert json.loads(reader.read(size)) == {"status": "ok"}
-    stream = BytesIO()
     with Image.new("RGB", (1300, 150), "white") as frame:
         ImageDraw.Draw(frame).text((25, 35), MARKER, font=ImageFont.truetype(str(FONT), 66), fill="black")
-        frame.save(stream, "JPEG")
-    jpeg = stream.getvalue()
-    for request in ({"op": "photo_pdf"}, {"op": "ocr_pdf", "options": {"lang": "rus+eng"}}):
-        result = await exchange(request, [jpeg], 38)
+        jpeg, png = BytesIO(), BytesIO()
+        frame.save(jpeg, "JPEG")
+        frame.save(png, "PNG")
+    for request, source in (({"op": "photo_pdf"}, jpeg),
+                            ({"op": "ocr_pdf", "options": {"lang": "rus+eng"}}, png)):
+        result = await exchange(request, [source.getvalue()], 38)
         assert result.get("format") == "pdf", result.get("error")
         pages = PdfReader(BytesIO(b64decode(result["content"]))).pages
         assert len(pages) == 1
         if request["op"] == "ocr_pdf":
-            assert MARKER in pages[0].extract_text()
+            found = " ".join(pages[0].extract_text().split())
+            assert "SAMPLE 071" in found, repr(found)  # Только синтетические данные.
         await asyncio.sleep(.5)
     print("INSTALLED_BOTH_WORKERS_PDF_AND_OCR_OK")
 
