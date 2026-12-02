@@ -22,6 +22,8 @@ from build_release import isolated_build
 from secure_release import MANIFEST, SIGNATURE, TRUST, ReleaseError, validate_manifest
 import retention
 from infra_features import common_features, feature_database, revision, write_common
+from document_spec import DOC_KEYS, load_limits
+from dataclasses import asdict
 from features import DEFAULT_FEATURES, FEATURES_PATH, GROUPS, load_features, parse_features
 from deployment import (
     APP_DIR, SERVICE, API_SERVICE, api_probe, api_settings, start_api_and_check, check_worker, CONFIG_DIR, DeploymentError, maintenance_lock, service_active, update, start_and_check, remote_revision, release_label,
@@ -206,7 +208,10 @@ def save_features(options, baseline):
             return write_common(conn, options, revision(baseline.options()), lambda: load_features(FEATURES_PATH))
         if load_features(FEATURES_PATH) != baseline:
             raise DeploymentError("Настройки функций изменились. Открой раздел заново.")
-        encoded = json.dumps(candidate.options(), indent=2).encode("utf-8") + b"\n"
+        if any(candidate.enabled(key) != baseline.enabled(key) for key in DOC_KEYS):
+            raise ValueError("Сначала запусти API или бота для подготовки SQLite.")
+        encoded = json.dumps({k:v for k,v in candidate.options().items() if k not in DOC_KEYS},
+                             indent=2).encode("utf-8") + b"\n"
         atomic(FEATURES_PATH, encoded)
     return candidate
 
@@ -551,7 +556,7 @@ def menu():
 
 def main():
     parser = argparse.ArgumentParser(description=BOT_NAME)
-    parser.add_argument("action", nargs="?", default="menu", choices="menu setup owner settings features token start stop restart status logs follow test diagnose backup update api-status api-start api-stop api-config web-access proxy trust-status worker-status backups retention-preview retention-apply retention-policy restore approve".split())
+    parser.add_argument("action", nargs="?", default="menu", choices="menu setup owner settings features token start stop restart status logs follow test diagnose backup update api-status api-start api-stop api-config web-access proxy trust-status worker-status backups retention-preview retention-apply retention-policy restore approve document-limits".split())
     parser.add_argument("--expected-revision", help=argparse.SUPPRESS)
     parser.add_argument("extra", nargs="*")
     parser.add_argument("--host")
@@ -573,6 +578,22 @@ def main():
                 print(f"Панель недоступна в этом терминале. Открываю текстовое меню. {error}")
                 menu()
             return 0
+        if action == "document-limits":
+            try:
+                if len(args.extra) == 1:
+                    path = Path(args.extra[0])
+                    if not path.is_file():
+                        raise ValueError("Файл настроек не найден.")
+                    new = load_limits(path)
+                    with maintenance_lock():
+                        atomic(CONFIG_DIR / "document-limits.json", json.dumps(asdict(new)).encode())
+                elif args.extra:
+                    parser.error("Укажи один JSON-файл.")
+                print(json.dumps(asdict(load_limits(CONFIG_DIR / "document-limits.json")), indent=2))
+                return 0
+            except (OSError, ValueError) as error:
+                print("Настройки Document Center не применены.", error, file=sys.stderr)
+                return 1
         if action in {"approve", "retention-policy", "restore"}:
             try:
                 if action == "approve" and len(args.extra) == 2:

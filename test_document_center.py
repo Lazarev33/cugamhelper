@@ -1,0 +1,254 @@
+"""Регрессия Document Center на синтетических документах."""
+
+from base64 import b64decode
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic
+import unittest
+from unittest.mock import AsyncMock, patch
+from zipfile import ZIP_DEFLATED, ZipFile
+
+from aiogram.methods import SendDocument
+from docx import Document
+from openpyxl import Workbook, load_workbook
+from PIL import Image, ImageDraw, ImageFont
+from pypdf import PdfReader, PdfWriter
+from reportlab.pdfgen.canvas import Canvas
+
+from document_bot import choices
+from document_engine import execute
+from document_ipc import pack, unpack
+from document_media import FONT
+from document_office import capabilities, run_tool
+from document_spec import DOC_KEYS
+from document_validation import DocumentError
+from features import DEFAULT_FEATURES, Features
+from test_bot import TelegramCase, USER
+
+
+def image(color="red", fmt="JPEG"):
+    output = BytesIO()
+    Image.new("RGB", (320, 180), color).save(output, format=fmt)
+    return output.getvalue()
+
+
+def pdf(*texts):
+    stream = BytesIO()
+    canvas = Canvas(stream)
+    for page in texts:
+        canvas.drawString(50, 100, page)
+        canvas.showPage()
+    canvas.save()
+    return stream.getvalue()
+
+
+def job(op, *sources, **options):
+    result = execute({"op": op, "options": options}, sources)
+    if "error" in result:
+        raise AssertionError(result["error"])
+    return result["format"], b64decode(result["content"]), result["pages"]
+
+
+def office_samples():
+    name = "SYNTHETIC TEST 071"
+    doc = Document()
+    doc.add_paragraph(name)
+    book = Workbook()
+    book.active["A1"] = name
+    docx, xlsx, pptx = BytesIO(), BytesIO(), BytesIO()
+    doc.save(docx)
+    book.save(xlsx)
+    p = "http://schemas.openxmlformats.org/presentationml/2006/main"
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    rel = "http://schemas.openxmlformats.org/package/2006/relationships"
+    ct = "application/vnd.openxmlformats-officedocument.presentationml"
+    with ZipFile(pptx, "w", ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", f'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                         '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                         f'<Override PartName="/ppt/presentation.xml" ContentType="{ct}.presentation.main+xml"/>'
+                         f'<Override PartName="/ppt/slides/slide1.xml" ContentType="{ct}.slide+xml"/></Types>')
+        archive.writestr("_rels/.rels", f'<Relationships xmlns="{rel}"><Relationship Id="rId1" '
+                         f'Type="{r}/officeDocument" Target="ppt/presentation.xml"/></Relationships>')
+        archive.writestr("ppt/presentation.xml", f'<p:presentation xmlns:p="{p}" xmlns:r="{r}">'
+                         '<p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>'
+                         '<p:sldSz cx="9144000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>')
+        archive.writestr("ppt/_rels/presentation.xml.rels", f'<Relationships xmlns="{rel}">'
+                         f'<Relationship Id="rId1" Type="{r}/slide" Target="slides/slide1.xml"/></Relationships>')
+        archive.writestr("ppt/slides/slide1.xml", f'<p:sld xmlns:p="{p}" xmlns:a="{a}"><p:cSld><p:spTree>'
+                         '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>'
+                         '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
+                         '<p:spPr><a:xfrm><a:off x="250000" y="250000"/><a:ext cx="5000000" cy="900000"/></a:xfrm>'
+                         '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>'
+                         f'<a:p><a:r><a:rPr sz="2200"/><a:t>{name}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>')
+    return {"docx":docx.getvalue(), "xlsx":xlsx.getvalue(), "pptx":pptx.getvalue()}
+
+
+class DocumentEngineTests(unittest.TestCase):
+    def test_content_detection_and_ipc_frame(self):
+        photo = image()
+        request = {"op": "inspect", "hints": ["docx", "jpg", "csv"]}
+        sources = [photo, pdf("alpha"), b"00012,002\n00012,003"]
+        frame = b"".join(pack(request, sources))
+        parsed, payloads = unpack(BytesIO(frame))
+        result = execute(parsed, payloads)
+        self.assertEqual([item["kind"] for item in result["files"]], ["jpeg", "pdf", "csv"])
+        with self.assertRaises((DocumentError, ValueError)):
+            unpack(BytesIO(frame[:-1]))
+
+    def test_photo_pdf_order_and_word_placement(self):
+        red, blue = image(), image("blue", "PNG")
+        fmt, data, pages = job("photo_pdf", blue, red, paper="a4", margin=12, orientation="landscape")
+        self.assertEqual((fmt, pages), ("pdf", 2))
+        self.assertGreater(PdfReader(BytesIO(data)).pages[0].mediabox.width, 700)
+        _, data, _ = job("pdf_png", data)
+        with ZipFile(BytesIO(data)) as parts:
+            colors = []
+            for entry in parts.namelist():
+                with Image.open(BytesIO(parts.read(entry))) as page:
+                    colors.append(page.getpixel((page.width // 2, page.height // 2)))
+        self.assertGreater(colors[0][2], 200)
+        self.assertGreater(colors[1][0], 200)
+        _, doc, _ = job("photo_word", red, blue)
+        self.assertEqual(len(Document(BytesIO(doc)).inline_shapes), 2)
+        _, resized, _ = job("image_resize", blue, width=120, height=120)
+        self.assertEqual(Image.open(BytesIO(resized)).size, (120, 68))
+
+    def test_pdf_page_operations_and_unsigned_output(self):
+        one, two = pdf("alpha", "beta"), pdf("gamma")
+        _, joined, count = job("pdf_merge", one, two)
+        self.assertEqual(count, 3)
+        _, text, _ = job("pdf_text", joined)
+        self.assertEqual(text.split(), [b"alpha", b"beta", b"gamma"])
+        _, reordered, _ = job("pdf_order", joined, pages="3,1,2")
+        _, selected, _ = job("pdf_extract", reordered, pages="1-2")
+        _, rotated, _ = job("pdf_rotate", selected, pages="2", rotation=90)
+        self.assertEqual([p.rotation for p in PdfReader(BytesIO(rotated)).pages], [0, 90])
+        _, single, _ = job("pdf_remove", selected, pages="1")
+        self.assertEqual(PdfReader(BytesIO(single)).pages[0].extract_text().strip(), "alpha")
+        _, archived, _ = job("pdf_split", joined, pages="1,3")
+        with ZipFile(BytesIO(archived)) as pages:
+            self.assertEqual([PdfReader(BytesIO(pages.read(name))).pages[0].extract_text().strip()
+                              for name in pages.namelist()], ["alpha", "gamma"])
+        _, cleaned, _ = job("pdf_compress", selected)
+        self.assertEqual(job("pdf_text", cleaned)[1], job("pdf_text", selected)[1])
+        self.assertEqual(job("pdf_compress", selected, quality="small")[2], 2)
+        self.assertIn("error", execute({"op": "pdf_extract", "options": {"pages":"11"}}, [one]))
+
+    @unittest.skipUnless(FONT.is_file(), "Нужен локальный шрифт DejaVu")
+    def test_unicode_txt_pdf_and_office_round_trip(self):
+        source = "Код 0007\n Test".encode()
+        _, data, _ = job("txt_pdf", source)
+        self.assertIn("Код 0007", PdfReader(BytesIO(data)).pages[0].extract_text())
+        _, data, _ = job("txt_word", source)
+        self.assertIn(b"0007", job("office_text", data)[1])
+        _, data, _ = job("csv_excel", b"00007, ab\n00007,=2+2\n")
+        sheet = load_workbook(BytesIO(data)).active
+        self.assertEqual(sheet["A1"].value, "00007")
+        self.assertEqual(sheet["B1"].value, " ab")
+        self.assertEqual(sheet["B2"].data_type, "s")
+        _, csv, _ = job("excel_csv", data, sheet=1)
+        self.assertIn(b"00007,'=2+2", csv)
+
+    def test_damage_encryption_size_and_archive_limits(self):
+        for invalid in (b"%PDF-1.7\n", b"PKbroken", b"\x89PNG\r\n\x1a\nbroken", b"x" * (1024**2+1)):
+            with self.subTest(signature=invalid[:4]):
+                self.assertIn("error", execute({"op": "inspect", "limits": {"input_mib":1}}, [invalid]))
+        new = PdfWriter()
+        new.add_blank_page(width=200, height=300)
+        new.encrypt("synthetic")
+        data = BytesIO()
+        new.write(data)
+        self.assertIn("паролем", execute({"op":"inspect"}, [data.getvalue()])["error"])
+        compressed = BytesIO()
+        with ZipFile(compressed, "w", ZIP_DEFLATED) as package:
+            package.writestr("word/document.xml", b"a" * 900000)
+        self.assertIn("Распакованный", execute({"op":"inspect"}, [compressed.getvalue()])["error"])
+
+    def test_deferred_pdf_word_and_switches(self):
+        self.assertNotIn("pdf_word", dict(choices(DEFAULT_FEATURES, {"pdf"}, {})))
+        self.assertFalse(Features(DOC_KEYS).documents)
+        for flag in DOC_KEYS:
+            options = dict(choices(Features(frozenset({flag})), {"pdf"}, {"ocr":True}))
+            self.assertTrue(all(op.flag != flag for op in options.values()))
+
+    @unittest.skipUnless(capabilities()["ocr"] and FONT.is_file(), "Нужен локальный Tesseract и DejaVu")
+    def test_ocr_languages_and_searchable_result(self):
+        for lang, value in (("eng", "SYNTHETIC TEST 071"), ("rus", "ПРОВЕРКА ТЕКСТА"),
+                            ("rus+eng", "ТЕКСТ SAMPLE 071")):
+            if not set(lang.split("+")) <= set(capabilities()["languages"]):
+                continue
+            with self.subTest(lang=lang):
+                output = BytesIO()
+                frame = Image.new("RGB", (1000, 180), color="white")
+                ImageDraw.Draw(frame).text((30,35), value, fill="black", font=ImageFont.truetype(str(FONT), 65))
+                frame.save(output, format="PNG")
+                _, text, _ = job("ocr_txt", output.getvalue(), lang=lang)
+                self.assertEqual(text.decode().strip(), value)
+                _, data, count = job("ocr_pdf", output.getvalue(), lang=lang)
+                self.assertEqual(count, 1)
+                self.assertEqual(PdfReader(BytesIO(data)).pages[0].extract_text().strip(), value)
+
+    def test_subprocess_deadline(self):
+        with TemporaryDirectory(dir="/tmp") as tmp:
+            with self.assertRaisesRegex(DocumentError, "срок"):
+                run_tool(["/usr/bin/sleep", "30"], Path(tmp), monotonic()+0.15)
+
+    @unittest.skipUnless(set(capabilities()["office"]) >= {"docx", "xlsx", "pptx"}, "Нужны Writer, Calc и Impress")
+    def test_local_office_documents(self):
+        for kind, source in office_samples().items():
+            with self.subTest(kind=kind):
+                fmt, data, count = job("office_pdf", source)
+                self.assertEqual((fmt, count), ("pdf", 1))
+                self.assertIn("SYNTHETIC TEST 071", PdfReader(BytesIO(data)).pages[0].extract_text())
+
+
+class DocumentTelegramTests(TelegramCase):
+    def button(self, title):
+        for method in reversed(self.session.requests):
+            for row in getattr(getattr(method, "reply_markup", None), "inline_keyboard", []):
+                for button in row:
+                    if button.text == title:
+                        return button.callback_data
+        self.fail(f"Кнопка отсутствует: {title}")
+
+    async def file(self, number=20, album=None, ext="pdf"):
+        await self.feed(message={"message_id":number, "date":1, "chat":{"id":42,"type":"private"}, "from":USER,
+                                 "media_group_id":album, "document":{"file_id":f"test-{number}","file_unique_id":str(number),
+                                                                    "file_name":f"sample.{ext}"}})
+
+    async def test_confirmation_real_result_and_old_button(self):
+        async def download(_file, destination, **kwargs):
+            destination.write(image())
+
+        async def worker(request, files, timeout):
+            return execute(request, files)
+
+        with patch.object(self.bot, "download", new=AsyncMock(side_effect=download)) as download_call, patch(
+                "document_bot.exchange", new=AsyncMock(side_effect=worker)):
+            await self.file()
+            download_call.assert_not_awaited()
+            await self.click(self.button("Работа с файлами"))
+            self.clock.now += 3
+            await self.click(self.button("Создать PDF"))
+            self.clock.now += 3
+            confirm = self.button("Подтвердить")
+            await self.click(confirm)
+            sent = [method for method in self.session.requests if isinstance(method, SendDocument)]
+            self.assertEqual(len(sent), 1)
+            self.assertEqual(len(PdfReader(BytesIO(sent[0].document.data)).pages), 1)
+            self.clock.now += 5
+            await self.click(confirm)
+            self.assertIn("устарела", self.session.requests[-1].text)
+
+    async def test_album_order_and_cancel(self):
+        await self.click("dc:open")
+        await self.file(21, "synthetic", "png")
+        await self.file(20, "synthetic", "png")
+        from bot import dp
+        state = dp.fsm.get_context(bot=self.bot, chat_id=42, user_id=42)
+        self.assertEqual([entry["id"] for entry in (await state.get_data())["files"]], ["test-20","test-21"])
+        self.clock.now += 4
+        await self.click(self.button("Отмена"))
+        self.assertIsNone(await state.get_state())

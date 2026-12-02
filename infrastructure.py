@@ -61,8 +61,9 @@ SCHEMA = (
 )
 
 from features import LABELS
+from document_spec import DOC_KEYS
 
-TELEGRAM_OVERRIDES = tuple(key for key in LABELS if not key.startswith("format_"))
+TELEGRAM_OVERRIDES = tuple(key for key in LABELS if not key.startswith("format_") and key not in DOC_KEYS)
 CLIENT_FEATURES = (
     "telegram_link", "telegram_export", "android_nsu", "android_catalog",
     "android_camera", "android_hid", "android_clean", "android_sort", "android_reconcile",

@@ -25,6 +25,7 @@ from admin_guard import consume, fingerprint
 from retention import sweep
 from catalog import CatalogError
 from features import GROUPS
+from document_spec import DOC_KEYS
 from infrastructure import CLIENT_FEATURES, TELEGRAM_OVERRIDES, InfraError, digest
 from infra_features import revision, write_common
 from features import LABELS
@@ -398,7 +399,9 @@ def install(app, service, features, config):
         common = features.current().options()
         client = service.policy(repo)
         def switches(values, labels, mode):
-            rows = "".join(f'<label class="switch"><span>{e(label)}</span><input name="{key}" type="checkbox"'
+            first_document = next((key for key, _ in labels if key in DOC_KEYS), None)
+            rows = "".join(("<h3>Document Center</h3>" if key == first_document else "") +
+                           f'<label class="switch"><span>{e(label)}</span><input name="{key}" type="checkbox"'
                            f'{" checked" if values[key] else ""} {"disabled" if actor.uid != repo.owner else ""}></label>'
                            for key, label in labels)
             if actor.uid != repo.owner:

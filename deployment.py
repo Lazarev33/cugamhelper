@@ -32,7 +32,9 @@ UNIT_FILE = Path("/etc/systemd/system") / SERVICE
 API_SERVICE = "cugam-api.service"
 API_UNIT = Path("/etc/systemd/system") / API_SERVICE
 WORKER_SOCKET = "cugam-document.socket"
-WORKER_FILES = (WORKER_SOCKET, "cugam-document@.service", "cugam-retention.service", "cugam-retention.timer")
+CONVERT_SOCKET = "cugam-convert.socket"
+WORKER_TEMPLATES = {"cugam-document@.service", "cugam-convert@.service"}
+WORKER_FILES = (WORKER_SOCKET, CONVERT_SOCKET, *sorted(WORKER_TEMPLATES), "cugam-retention.service", "cugam-retention.timer")
 CLI_LINK = Path("/usr/local/bin/numberbot")
 LOCK_FILE = CONFIG_DIR / "maintenance.lock"
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
@@ -172,7 +174,7 @@ def stage_release(source: Path, candidate: Path, revision: str | None) -> None:
         raise DeploymentError("В манифесте отсутствуют обязательные файлы установки.")
     for name in files:
         original = source / name
-        if ((not RELEASE_FILE.fullmatch(name) and name != "cugam-document@.service") or original.is_symlink() or not original.is_file()
+        if ((not RELEASE_FILE.fullmatch(name) and name not in WORKER_TEMPLATES) or original.is_symlink() or not original.is_file()
                 or not original.resolve().is_relative_to(source.resolve())):
             raise DeploymentError(f"Некорректный файл сборки: {name!r}")
         target = candidate / name
@@ -277,6 +279,19 @@ def check_worker():
                 raise DeploymentError("Worker не подтвердил готовность по IPC.")
 
 
+def check_conversion_worker():
+    payload = b'{"op":"capabilities"}'
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(8)
+        connection.connect("/run/cugam-convert.sock")
+        import struct
+        connection.sendall(b"C" + struct.pack(">II", len(payload) + 4, len(payload)) + payload)
+        with connection.makefile("rb") as response:
+            size = int.from_bytes(response.read(4), "big")
+            if not 0 < size <= 4096 or "capabilities" not in json.loads(response.read(size)):
+                raise DeploymentError("Document Center не подтвердил готовность по IPC.")
+
+
 def activate(candidate: Path, *, start_service: bool, install: bool) -> None:
     worker = {}
     for name in WORKER_FILES:
@@ -284,9 +299,11 @@ def activate(candidate: Path, *, start_service: bool, install: bool) -> None:
         if source.is_file():
             target = UNIT_FILE.parent / name
             worker[target] = (target.read_bytes() if target.is_file() else None, source.read_bytes())
-    worker_started = False
-    worker_enabled = False
-    worker_stopped = False
+    sockets = {name: path for name in (WORKER_SOCKET, CONVERT_SOCKET)
+               if (path := UNIT_FILE.parent / name) in worker}
+    worker_started = set()
+    worker_enabled = set()
+    worker_stopped = set()
     old_unit = UNIT_FILE.read_bytes() if UNIT_FILE.exists() else None
     new_unit = (candidate / SERVICE).read_bytes()
     api_file = candidate / API_SERVICE
@@ -315,9 +332,10 @@ def activate(candidate: Path, *, start_service: bool, install: bool) -> None:
                 api_stopped = True
             if old_unit is not None:
                 systemctl("stop", SERVICE)
-            if worker and worker[UNIT_FILE.parent / WORKER_SOCKET][0] is not None:
-                systemctl("stop", WORKER_SOCKET)
-                worker_stopped = True
+            for name, path in sockets.items():
+                if worker[path][0] is not None:
+                    systemctl("stop", name)
+                    worker_stopped.add(name)
             if old_target is None and APP_DIR.exists():
                 legacy = Path(tempfile.mkdtemp(prefix="legacy-", dir=RELEASES))
                 APP_DIR.rename(legacy / "app")
@@ -333,13 +351,13 @@ def activate(candidate: Path, *, start_service: bool, install: bool) -> None:
                 write_unit(content, path=path)
             if unit_changed or api_changed or worker:
                 systemctl("daemon-reload")
-            if worker:
-                worker_started = True
-                systemctl("start", WORKER_SOCKET)
-                check_worker()
-                if not worker_stopped:
-                    worker_enabled = True
-                    systemctl("enable", WORKER_SOCKET)
+            for name in sockets:
+                worker_started.add(name)
+                systemctl("start", name)
+                (check_worker if name == WORKER_SOCKET else check_conversion_worker)()
+                if name not in worker_stopped:
+                    worker_enabled.add(name)
+                    systemctl("enable", name)
             if new_api is not None and (old_api is None or api_was_active):
                 api_started = True
                 start_api_and_check()
@@ -368,7 +386,8 @@ def activate(candidate: Path, *, start_service: bool, install: bool) -> None:
                 except (OSError, subprocess.SubprocessError):
                     print("systemd не подтвердил остановку нового API.", file=sys.stderr)
             for action, unit, needed in (
-                    ("stop", WORKER_SOCKET, worker_started), ("disable", WORKER_SOCKET, worker_enabled),
+                    *(( "stop", name, True) for name in worker_started),
+                    *(( "disable", name, True) for name in worker_enabled),
                     ("disable", API_SERVICE, api_enabled), ("disable", SERVICE, enabled and old_unit is None)):
                 if needed:
                     try:
@@ -398,8 +417,8 @@ def activate(candidate: Path, *, start_service: bool, install: bool) -> None:
                 write_unit(previous_content, path=path)
             if unit_changed or api_changed or worker:
                 systemctl("daemon-reload")
-            if worker_stopped:
-                systemctl("start", WORKER_SOCKET)
+            for name in worker_stopped:
+                systemctl("start", name)
             if was_active:
                 start_and_check()
             if api_stopped and api_was_active:

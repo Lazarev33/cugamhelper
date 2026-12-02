@@ -22,6 +22,11 @@ jobs:
       - run: >-
           python -m pip install --require-hashes --only-binary=:all: -r requirements.lock
       - run: python -m pip check
+      - name: Install optional document engines in the test VM
+        if: matrix.python == '3.12'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc libreoffice-impress tesseract-ocr-eng tesseract-ocr-rus fonts-dejavu-core
       - run: bash -n install.sh tooling/isolation_ci.sh
       - run: python -m unittest discover -v
       - run: python -m compileall -q .
@@ -45,5 +50,5 @@ jobs:
           name: signed-ci-test-only
           path: ${{ runner.temp }}/cugam-test-release/
       - name: Check OS isolation on an ephemeral runner
-        if: matrix.python == '3.12' && github.event_name == 'push' && github.ref == 'refs/heads/security/v3.1.0'
+        if: matrix.python == '3.12' && github.event_name == 'push' && github.ref == 'refs/heads/feature/v3.2.0-document-center'
         run: bash tooling/isolation_ci.sh

@@ -112,6 +112,16 @@
       "source": "https://pypi.org/project/certifi/"
     },
     {
+      "name": "charset-normalizer",
+      "version": "3.5.3",
+      "scope": "all",
+      "license": "см. LICENSE внутри wheel",
+      "declared_license_files": [
+        "LICENSE"
+      ],
+      "source": "https://pypi.org/project/charset-normalizer/"
+    },
+    {
       "name": "click",
       "version": "8.5.1",
       "scope": "all",
@@ -276,6 +286,62 @@
       "source": "https://pypi.org/project/pydantic_core/"
     },
     {
+      "name": "pypdf",
+      "version": "7.2.0",
+      "scope": "all",
+      "license": "BSD-3-Clause",
+      "declared_license_files": [
+        "LICENSE"
+      ],
+      "source": "https://pypi.org/project/pypdf/"
+    },
+    {
+      "name": "pypdfium2",
+      "version": "5.15.2",
+      "scope": "all",
+      "license": "см. LICENSE внутри wheel",
+      "declared_license_files": [
+        "LICENSES/Apache-2.0.txt",
+        "LICENSES/BSD-3-Clause.txt",
+        "LICENSES/CC-BY-4.0.txt",
+        "BUILD_LICENSES/SHARED/Apache-2.0.txt",
+        "BUILD_LICENSES/abseil.txt",
+        "BUILD_LICENSES/agg23.txt",
+        "BUILD_LICENSES/all_except_musl/llvm-libc.txt",
+        "BUILD_LICENSES/android/catapult.txt",
+        "BUILD_LICENSES/android/cpu_features.txt",
+        "BUILD_LICENSES/android/libunwind.txt",
+        "BUILD_LICENSES/cibw_musl/libgcc_and_libstdc++.txt",
+        "BUILD_LICENSES/dragonbox-Apache2-LLVM.txt",
+        "BUILD_LICENSES/dragonbox-Boost.txt",
+        "BUILD_LICENSES/fast_float.txt",
+        "BUILD_LICENSES/freetype.txt",
+        "BUILD_LICENSES/harfbuzz.txt",
+        "BUILD_LICENSES/highway.txt",
+        "BUILD_LICENSES/icu.txt",
+        "BUILD_LICENSES/lcms.txt",
+        "BUILD_LICENSES/libjpeg_turbo.ijg",
+        "BUILD_LICENSES/libjpeg_turbo.md",
+        "BUILD_LICENSES/libopenjpeg.txt",
+        "BUILD_LICENSES/libpng.txt",
+        "BUILD_LICENSES/libtiff.txt",
+        "BUILD_LICENSES/pbin_and_sbuild/brotli.txt",
+        "BUILD_LICENSES/pbin_and_sbuild/libyuv.txt",
+        "BUILD_LICENSES/pbin_musl/musl.txt",
+        "BUILD_LICENSES/pdfium-binaries.txt",
+        "BUILD_LICENSES/pdfium.txt",
+        "BUILD_LICENSES/simdutf.txt",
+        "BUILD_LICENSES/v8_xfa/bigint.txt",
+        "BUILD_LICENSES/v8_xfa/fdlibm.txt",
+        "BUILD_LICENSES/v8_xfa/fp16.txt",
+        "BUILD_LICENSES/v8_xfa/inspector_protocol.txt",
+        "BUILD_LICENSES/v8_xfa/strongtalk.txt",
+        "BUILD_LICENSES/v8_xfa/v8.txt",
+        "BUILD_LICENSES/zlib.txt"
+      ],
+      "source": "https://pypi.org/project/pypdfium2/"
+    },
+    {
       "name": "python-barcode",
       "version": "0.16.1",
       "scope": "all",
@@ -308,6 +374,18 @@
         "LICENSE"
       ],
       "source": "https://pypi.org/project/python-dotenv/"
+    },
+    {
+      "name": "reportlab",
+      "version": "5.1.3",
+      "scope": "all",
+      "license": [
+        "OSI Approved :: BSD License"
+      ],
+      "declared_license_files": [
+        "LICENSE"
+      ],
+      "source": "https://pypi.org/project/reportlab/"
     },
     {
       "name": "starlette",

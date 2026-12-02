@@ -1,0 +1,42 @@
+[Unit]
+Description=Cugam Helper Document Center isolated worker
+CollectMode=inactive-or-failed
+
+[Service]
+User=cugamwork
+Group=cugamwork
+WorkingDirectory=/opt/tg-number-cleaner
+ExecStart=/opt/tg-number-cleaner/.venv/bin/python -EsB /opt/tg-number-cleaner/document_ipc.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=~@mount socket socketpair connect bind listen accept accept4
+SystemCallErrorNumber=EPERM
+InaccessiblePaths=-/etc/tg-number-cleaner -/var/lib/tg-number-cleaner -/var/backups/tg-number-cleaner -/run/tg-number-cleaner
+TemporaryFileSystem=/tmp:rw,nosuid,nodev,noexec,size=48M,mode=1777
+TemporaryFileSystem=/var/tmp:rw,nosuid,nodev,noexec,size=48M,mode=1777
+LimitCORE=0
+LimitAS=1152M
+LimitCPU=34
+MemoryMax=768M
+MemorySwapMax=0
+RuntimeMaxSec=45
+TasksMax=24
+UMask=0077
+LimitFSIZE=32M
+CPUQuota=100%
+KillMode=control-group
+TimeoutStopSec=2
+Environment=FONTCONFIG_USE_MMAP=0

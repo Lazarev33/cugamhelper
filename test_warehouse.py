@@ -98,6 +98,9 @@ class TelegramProcessing(TelegramCase):
         await self.feed(message={"message_id":6,"date":1,"chat":{"id":42,"type":"private"},
             "from":{"id":42,"first_name":"A","is_bot":False},
             "document":{"file_id":"example","file_unique_id":"u","file_name":"stock.xlsx"}})
+        route = next(b for row in self.session.requests[-1].reply_markup.inline_keyboard for b in row
+                     if b.text == "Складская обработка")
+        await self.click(route.callback_data)
         prompt = self.session.requests[-1]
         buttons = [b for row in prompt.reply_markup.inline_keyboard for b in row]
         self.assertTrue(any(b.text=="Сопоставить столбцы" for b in buttons))

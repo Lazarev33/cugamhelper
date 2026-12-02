@@ -4,6 +4,7 @@ import mmap
 import os
 import resource
 import socket
+import sys
 
 assert os.geteuid() != 0, "Неверный UID worker"
 for where in (
@@ -33,9 +34,10 @@ except PermissionError:
     pass
 else:
     raise AssertionError("Worker повысил UID")
-assert resource.getrlimit(resource.RLIMIT_AS)[0] <= 576 * 1024**2
+maximum = int(sys.argv[1]) if len(sys.argv) == 2 else 576
+assert resource.getrlimit(resource.RLIMIT_AS)[0] <= maximum * 1024**2
 try:
-    mmap.mmap(-1, 768 * 1024**2)
+    mmap.mmap(-1, (maximum + 128) * 1024**2)
 except OSError as exc:
     assert exc.errno == 12
 else:
