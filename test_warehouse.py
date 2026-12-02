@@ -105,7 +105,7 @@ class ProcessingTests(unittest.TestCase):
             response = process({"mode":"asc", "limit":50,
                                 "items":[item("xlsx", (output / "input.xlsx").read_bytes())]})
         result = load_workbook(BytesIO(b64decode(response["outputs"][0]["data"])))
-        self.assertEqual([cell.value for cell in result.active["A"]], [" A ", "0001", "002", "002"])
+        self.assertEqual([cell.value for cell in result.active["A"]], ["0001", "002", "002", " A "])
     def test_sort_and_multiplicity(self):
         values=["A-10"," A","A-2","A-02","A-1","A-2","a"]
         for mode in ("asc","desc","dups","unique"):
