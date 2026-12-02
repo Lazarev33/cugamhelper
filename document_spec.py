@@ -86,7 +86,9 @@ def operation(name, flag, kinds, capability="", multiple=False, notice=""):
 
 
 OPERATIONS = {
-    "photo_pdf": operation("Создать PDF", "create_pdf", IMAGE_KINDS, multiple=True),
+    "photo_pdf": operation("Создать PDF", "create_pdf", IMAGE_KINDS, multiple=True,
+                           notice="Если встроенный цветовой профиль меняет цвета, изображение преобразуется в sRGB."
+                                  " Режим «Баланс» при этом перекодирует JPEG."),
     "photo_word": operation("Создать Word с изображениями", "create_word", IMAGE_KINDS, multiple=True),
     "txt_pdf": operation("Создать PDF", "create_pdf", {"txt", "csv"}, "font"),
     "txt_word": operation("Создать Word", "create_word", {"txt", "csv"}),

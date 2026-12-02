@@ -15,7 +15,7 @@ from aiogram.methods import SendDocument
 from aiogram.exceptions import TelegramNetworkError
 from docx import Document
 from openpyxl import Workbook, load_workbook
-from PIL import Image, ImageDraw, ImageFont, ImageChops, ImageOps, ImageStat
+from PIL import Image, ImageDraw, ImageFont, ImageCms, ImageChops, ImageOps, ImageStat
 from pypdf import PdfReader, PdfWriter
 from reportlab.pdfgen.canvas import Canvas
 
@@ -230,6 +230,36 @@ class DocumentEngineTests(unittest.TestCase):
             self.assertEqual(list(stream["/Filter"]), ["/DCTDecode"])
             self.assertEqual(stream.get_data(), raw)
         self.assertEqual(sum(1 for _ in rendered(output, [0, 1], Limits(), dpi=72)), 2)
+
+    def test_pdf_photo_normalizes_tagged_gamut_without_reencoding_srgb(self):
+        # Синтетический ICC Display P3 из LittleCMS с первичными цветами P3 и белой точкой D65.
+        display_p3 = b64decode(
+            b"AAACSGxjbXMEQAAAbW50clJHQiBYWVogB+oADAACAAsABAAmYWNzcEFQUEwAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+            b"AAAAAPbWAAEAAAAA0y1sY21zAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAL"
+            b"ZGVzYwAAAQgAAAA0Y3BydAAAATwAAABMd3RwdAAAAYgAAAAUY2hhZAAAAZwAAAAsclhZWgAAAcgAAAAUYlhZWgAA"
+            b"AdwAAAAUZ1hZWgAAAfAAAAAUclRSQwAAAgQAAAAgZ1RSQwAAAgQAAAAgYlRSQwAAAgQAAAAgY2hybQAAAiQAAAAk"
+            b"bWx1YwAAAAAAAAABAAAADGVuVVMAAAAYAAAAHABSAEcAQgAgAGIAdQBpAGwAdAAtAGkAbm1sdWMAAAAAAAAAAQAA"
+            b"AAxlblVTAAAAMAAAABwATgBvACAAYwBvAHAAeQByAGkAZwBoAHQALAAgAHUAcwBlACAAZgByAGUAZQBsAHlYWVog"
+            b"AAAAAAAA9tYAAQAAAADTLXNmMzIAAAAAAAEMQgAABd7///MlAAAHkwAA/ZD///uh///9ogAAA9wAAMBuWFlaIAAA"
+            b"AAAAAIPfAAA9v////7tYWVogAAAAAAAAKDgAABELAADIuVhZWiAAAAAAAABKvwAAsTcAAAq5cGFyYQAAAAAAAwAA"
+            b"AAJmZgAA8qcAAA1ZAAAT0AAACltjaHJtAAAAAAADAAAAAK4UAABR7AAAQ9cAALCkAAAmZgAAD1w=")
+        srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB"))
+        with Image.new("RGB", (280, 165), "#20de65") as frame:
+            for profile, unchanged in ((srgb.tobytes(), True), (display_p3, False)):
+                original = BytesIO()
+                frame.save(original, "JPEG", icc_profile=profile)
+                _, output, _ = job("photo_pdf", original.getvalue(), paper="original", margin=0)
+                page = PdfReader(BytesIO(output)).pages[0]
+                stream = next(iter(page["/Resources"]["/XObject"].values())).get_object()
+                self.assertEqual(stream.get_data() == original.getvalue(), unchanged)
+                with Image.open(original) as encoded:
+                    expected = ImageCms.profileToProfile(encoded, BytesIO(profile), srgb, outputMode="RGB")
+                for actual in rendered(output, [0], Limits(), dpi=72):
+                    self.assertLessEqual(max(ImageStat.Stat(ImageChops.difference(expected, actual)).mean), 3.0)
+            original = BytesIO()
+            frame.save(original, "JPEG", icc_profile=b"INVALID-ICC")
+            reply = execute({"op":"photo_pdf"}, [original.getvalue()])
+            self.assertIn("Цветовой профиль изображения повреждён", reply["error"])
 
     def test_resize_keeps_format_and_transparency(self):
         for fmt, extension in (("PNG","png"), ("WEBP","webp"), ("TIFF","tiff"), ("BMP","bmp"), ("JPEG","jpg")):

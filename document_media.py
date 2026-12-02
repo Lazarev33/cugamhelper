@@ -10,7 +10,7 @@ from zipfile import ZipFile
 
 from docx import Document
 from docx.shared import Inches
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageCms, ImageOps
 from pypdf import PdfWriter
 from reportlab import rl_config
 from reportlab.lib.utils import ImageReader
@@ -108,8 +108,26 @@ def pdf_photo_frames(files, limits, quality):
         with image(raw, limits) as source:
             total += source.width * source.height
             require(total <= limits.total_megapixels * MIB, "Суммарное разрешение изображений превышает лимит.")
-            if quality != "small" and source.format == "JPEG" and source.mode in {"RGB", "L"}:
-                orientation = source.getexif().get(274, 1)
+            orientation = source.getexif().get(274, 1)
+            direct = quality != "small" and source.format == "JPEG" and source.mode in {"RGB", "L"}
+            profile = source.info.get("icc_profile")
+            if profile and source.mode in {"RGB", "CMYK", "L"}:
+                try:
+                    frame = ImageCms.profileToProfile(source, BytesIO(profile), ImageCms.createProfile("sRGB"),
+                                                      outputMode="RGB")
+                except (ImageCms.PyCMSError, OSError, ValueError) as error:
+                    raise DocumentError("Цветовой профиль изображения повреждён. Сохрани копию в sRGB.") from error
+                with frame:
+                    if direct and source.mode == "RGB":
+                        with ImageChops.difference(frame, source) as difference:
+                            if not difference.getbbox():
+                                yield ImageReader(BytesIO(raw)), source.size, orientation
+                                continue
+                    if quality == "small":
+                        frame.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+                    yield pdf_image(frame, limits, quality), source.size, orientation
+                    continue
+            if direct:
                 yield ImageReader(BytesIO(raw)), source.size, orientation
                 continue
         for frame in photo_frames((raw,), limits):
