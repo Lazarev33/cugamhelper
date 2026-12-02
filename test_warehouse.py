@@ -1,6 +1,9 @@
 import asyncio
 from base64 import b64decode,b64encode
 from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -8,9 +11,12 @@ from zipfile import ZipFile, ZIP_DEFLATED
 from aiogram.methods import SendDocument
 from aiogram.fsm.storage.base import StorageKey
 from docx import Document
+from lxml import etree
 from openpyxl import Workbook,load_workbook
+from openpyxl.xml.constants import SHEET_MAIN_NS, SHEET_DRAWING_NS, REL_NS, PKG_REL_NS
 from test_bot import TelegramCase, dp
 from dialogs import DialogStorage
+from document_office import LO, capabilities, run_tool
 from warehouse import blocks,compare,order
 from warehouse_bot import Data
 from warehouse_files import process,inspect_zip
@@ -26,7 +32,80 @@ def saved(book):
     return output.getvalue()
 
 
+def workbook_with_drawing(book, *, absolute=False, children="", resource=None, part=True):
+    result = BytesIO()
+    part_name = "xl/drawings/drawing1.xml"
+    target = "/" + part_name if absolute else "../drawings/drawing1.xml"
+    with ZipFile(BytesIO(saved(book))) as source, ZipFile(result, "w", ZIP_DEFLATED) as output:
+        for name in source.namelist():
+            raw = source.read(name)
+            if name == "xl/worksheets/sheet1.xml":
+                sheet = etree.fromstring(raw)
+                etree.SubElement(sheet, f"{{{SHEET_MAIN_NS}}}drawing", {f"{{{REL_NS}}}id": "rId1"})
+                raw = etree.tostring(sheet)
+            if name == "[Content_Types].xml":
+                types = etree.fromstring(raw)
+                etree.SubElement(types, f"{{{etree.QName(types).namespace}}}Override",
+                                 PartName="/" + part_name,
+                                 ContentType="application/vnd.openxmlformats-officedocument.drawing+xml")
+                raw = etree.tostring(types)
+            output.writestr(name, raw)
+        output.writestr("xl/worksheets/_rels/sheet1.xml.rels", f'<Relationships xmlns="{PKG_REL_NS}">'
+                        f'<Relationship Id="rId1" Type="{REL_NS}/drawing" Target="{target}"/></Relationships>')
+        if part:
+            output.writestr(part_name, f'<xdr:wsDr xmlns:xdr="{SHEET_DRAWING_NS}">{children}</xdr:wsDr>')
+        if resource:
+            output.writestr("xl/drawings/_rels/drawing1.xml.rels", f'<Relationships xmlns="{PKG_REL_NS}">'
+                            f'<Relationship Id="rId2" Type="{REL_NS}/image" Target="{resource}"/></Relationships>')
+    return result.getvalue()
+
+
 class ProcessingTests(unittest.TestCase):
+    def test_empty_drawing_preserves_identifiers_in_sort_and_reconciliation(self):
+        book = Workbook()
+        values = ["002", " A ", "002", " A", "A ", "0001"]
+        for value in values:
+            book.active.append([value])
+        book.active["A7"], book.active["A7"].number_format = 3, "000"
+        sort_indices, _ = order([*values, "003"], "asc")
+        expected = [([*values, 3])[index] for index in sort_indices]
+        for absolute in (False, True):
+            with self.subTest(absolute=absolute):
+                workbook = workbook_with_drawing(book, absolute=absolute)
+                response = process({"mode":"asc", "limit":50, "items":[item("xlsx", workbook)]})
+                with BytesIO(b64decode(response["outputs"][0]["data"])) as output:
+                    sorted_book = load_workbook(output)
+                    self.assertEqual([cell.value for cell in sorted_book.active["A"]], expected)
+                    self.assertEqual(sorted_book.active[f"A{expected.index(3)+1}"].number_format, "000")
+                compared = process({"mode":"ref", "limit":50, "items":[item("xlsx", workbook),
+                                    item("text", "\n".join([*reversed(values), "003"]).encode())]})
+                self.assertIn("Сошлось: 7/7", compared["report"])
+
+    def test_drawing_rejects_objects_resources_and_broken_sheet_link(self):
+        book = Workbook()
+        for options, message in (({"children":"<xdr:twoCellAnchor/>"}, "объекты DrawingML"),
+                                 ({"resource":"../media/image1.png"}, "связан с ресурсами"),
+                                 ({"part":False}, "повреждена связь")):
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, message):
+                inspect_zip(workbook_with_drawing(book, **options), xlsx=True)
+
+    @unittest.skipUnless("xlsx" in capabilities()["office"], "Нужен LibreOffice Calc")
+    def test_libreoffice_export_with_empty_drawing_can_be_sorted(self):
+        book = Workbook()
+        for value in ("002", " A ", "002", "0001"):
+            book.active.append([value])
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "input.xlsx").write_bytes(workbook_with_drawing(book))
+            output = root / "export"
+            output.mkdir()
+            run_tool([LO, "-env:UserInstallation=" + (root / "profile").as_uri(), "--headless",
+                      "--convert-to", "xlsx", "--outdir", output, root / "input.xlsx"],
+                     root, monotonic() + 25)
+            response = process({"mode":"asc", "limit":50,
+                                "items":[item("xlsx", (output / "input.xlsx").read_bytes())]})
+        result = load_workbook(BytesIO(b64decode(response["outputs"][0]["data"])))
+        self.assertEqual([cell.value for cell in result.active["A"]], [" A ", "0001", "002", "002"])
     def test_sort_and_multiplicity(self):
         values=["A-10"," A","A-2","A-02","A-1","A-2","a"]
         for mode in ("asc","desc","dups","unique"):

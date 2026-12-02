@@ -9,6 +9,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from lxml import etree
 from openpyxl import load_workbook
 from openpyxl.drawing.spreadsheet_drawing import SpreadsheetDrawing
+from openpyxl.xml.constants import SHEET_MAIN_NS, SHEET_DRAWING_NS, REL_NS, PKG_REL_NS
 from openpyxl.utils import column_index_from_string
 from openpyxl.worksheet._writer import WorksheetWriter
 from openpyxl.writer.excel import ExcelWriter
@@ -29,23 +30,69 @@ class MemoryExcelWriter(ExcelWriter):
         self.manifest.append(worksheet)
 
 
+DRAWING_PART = re.compile(r"xl/drawings/drawing[0-9]+\.xml")
+DRAWING_RELS = re.compile(r"xl/drawings/_rels/drawing[0-9]+\.xml\.rels")
+SHEET_PART = re.compile(r"xl/worksheets/[^/]+\.xml")
+SHEET_RELS = re.compile(r"xl/worksheets/_rels/([^/]+\.xml)\.rels")
+DRAWING_TARGET = re.compile(r"(?:\.\./drawings/|/xl/drawings/)(drawing[0-9]+\.xml)")
+RELATIONSHIP = f"{{{PKG_REL_NS}}}Relationship"
+
+
+def inspect_drawings(drawings, sheet_refs, links):
+    for sheet in sheet_refs.keys() | links.keys():
+        refs = sheet_refs.get(sheet, [])
+        relations = links.get(sheet, {})
+        if (None in refs or len(refs) != len(set(refs)) or set(refs) != relations.keys()
+                or not all(target in drawings for target in relations.values())):
+            raise ValueError("В XLSX повреждена связь листа с DrawingML.")
+
+
 def inspect_zip(raw, *, xlsx=False):
     with ZipFile(BytesIO(raw)) as z:
         files = z.infolist()
         if len(files)>300 or sum(f.file_size for f in files)>16*1024**2 or len(set(z.namelist()))!=len(files):
             raise ValueError("Слишком большой или неоднозначный архив.")
+        drawings, sheet_refs, links = set(), {}, {}
         for f in files:
             name = f.filename.lower()
             if xlsx and name.startswith((
-                "xl/drawings/drawing", "xl/pivotcache/", "xl/pivottables/", "xl/slicers/",
+                "xl/pivotcache/", "xl/pivottables/", "xl/slicers/",
                 "xl/threadedcomments/", "xl/embeddings/",
             )):
                 raise ValueError("Сохрани простую копию XLSX без сложных объектов.")
             if name.endswith((".xml",".rels")):
-                root = etree.fromstring(z.read(f), etree.XMLParser(resolve_entities=False, no_network=True))
+                try:
+                    root = etree.fromstring(z.read(f), etree.XMLParser(resolve_entities=False, no_network=True))
+                except etree.XMLSyntaxError:
+                    raise ValueError("В документе повреждён XML.") from None
                 if root.getroottree().docinfo.doctype:
                     raise ValueError("Документ содержит внешние ссылки или DTD.")
+                if xlsx and name.startswith("xl/drawings/drawing"):
+                    if (not DRAWING_PART.fullmatch(f.filename) or root.tag != f"{{{SHEET_DRAWING_NS}}}wsDr"
+                            or (root.text or "").strip()):
+                        raise ValueError("В XLSX некорректный контейнер DrawingML.")
+                    if any(isinstance(node.tag, str) or (node.tail or "").strip() for node in root):
+                        raise ValueError("В XLSX есть объекты DrawingML. Удали рисунки, диаграммы и фигуры.")
+                    drawings.add(f.filename)
+                if xlsx and DRAWING_RELS.fullmatch(name) and (
+                        root.tag != f"{{{PKG_REL_NS}}}Relationships" or len(root)):
+                    raise ValueError("Контейнер DrawingML в XLSX связан с ресурсами.")
+                if xlsx and SHEET_PART.fullmatch(f.filename):
+                    sheet_refs[f.filename] = [node.get(f"{{{REL_NS}}}id")
+                                               for node in root.iter(f"{{{SHEET_MAIN_NS}}}drawing")]
                 for relation in root.iter():
+                    kind = relation.get("Type", "")
+                    if xlsx and kind == REL_NS + "/drawing":
+                        sheet = SHEET_RELS.fullmatch(f.filename)
+                        target = DRAWING_TARGET.fullmatch(relation.get("Target", ""))
+                        identity = relation.get("Id")
+                        if (not sheet or not target or not identity or relation.tag != RELATIONSHIP
+                                or relation.get("TargetMode", "Internal") != "Internal"):
+                            raise ValueError("В XLSX недопустимая связь с DrawingML.")
+                        refs = links.setdefault("xl/worksheets/" + sheet[1], {})
+                        if identity in refs:
+                            raise ValueError("В XLSX повторяется связь с DrawingML.")
+                        refs[identity] = "xl/drawings/" + target[1]
                     if relation.get("TargetMode") != "External":
                         continue
                     target = relation.get("Target", "")
@@ -55,6 +102,9 @@ def inspect_zip(raw, *, xlsx=False):
                         raise ValueError("Документ содержит неподдерживаемые внешние ссылки.")
             elif name.endswith(".bin"):
                 raise ValueError("Встроенные программы не поддерживаются.")
+            elif xlsx and name.startswith("xl/drawings/drawing"):
+                raise ValueError("В XLSX некорректный контейнер DrawingML.")
+        inspect_drawings(drawings, sheet_refs, links)
 
 
 def identifier(cell):
