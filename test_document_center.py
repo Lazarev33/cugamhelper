@@ -4,6 +4,7 @@ import asyncio
 from base64 import b64decode
 from io import BytesIO
 from pathlib import Path
+from random import Random
 from tempfile import TemporaryDirectory
 from time import monotonic
 import unittest
@@ -14,16 +15,16 @@ from aiogram.methods import SendDocument
 from aiogram.exceptions import TelegramNetworkError
 from docx import Document
 from openpyxl import Workbook, load_workbook
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageChops, ImageOps, ImageStat
 from pypdf import PdfReader, PdfWriter
 from reportlab.pdfgen.canvas import Canvas
 
 from document_bot import choices
 from document_engine import execute
 from document_ipc import pack, unpack
-from document_media import FONT
+from document_media import FONT, rendered
 from document_office import capabilities, run_tool
-from document_spec import DOC_KEYS, load_limits
+from document_spec import DOC_KEYS, Limits, load_limits
 from document_validation import DocumentError
 from features import DEFAULT_FEATURES, Features
 from test_bot import TelegramCase, USER
@@ -33,6 +34,11 @@ def image(color="red", fmt="JPEG"):
     output = BytesIO()
     Image.new("RGB", (320, 180), color).save(output, format=fmt)
     return output.getvalue()
+
+
+def photo():
+    # NASA, Eileen Collins, public domain, thumbnail from scikit-image data.astronaut.
+    return Image.open(BytesIO(b64decode(Path(__file__).with_name("test-photo-nasa.b64").read_bytes())))
 
 
 def pdf(*texts):
@@ -110,6 +116,61 @@ def open_document(text, *, slides=False):
 
 
 class DocumentEngineTests(unittest.TestCase):
+    def test_high_resolution_jpeg_stays_compressed(self):
+        size = (3900, 2500)
+        with photo() as original, original.resize(size, Image.Resampling.LANCZOS) as scaled:
+            with Image.frombytes("L", size, Random(51).randbytes(size[0] * size[1])).convert("RGB") as grain:
+                with Image.blend(scaled, grain, .16) as textured:
+                    output = BytesIO()
+                    textured.save(output, "JPEG", quality=96)
+        raw = output.getvalue()
+        self.assertGreater(len(raw), 1024**2)
+        result = execute({"op":"photo_pdf"}, [raw])
+        self.assertEqual(result.get("quality"), "balanced", result.get("error"))
+        pdf = b64decode(result["content"])
+        self.assertLess(len(pdf), 7 * 1024**2)
+        page = PdfReader(BytesIO(pdf)).pages[0]
+        stream = next(iter(page["/Resources"]["/XObject"].values())).get_object()
+        self.assertEqual(stream.get_data(), raw)
+
+    def test_exif_orientation_and_mixed_album(self):
+        with photo() as source:
+            rectangle = source.crop((0,0,230,155))
+            png = BytesIO()
+            rectangle.save(png, "PNG")
+            for orientation in range(1, 9):
+                with self.subTest(orientation=orientation):
+                    jpeg = BytesIO()
+                    exif = rectangle.getexif()
+                    exif[274] = orientation
+                    rectangle.save(jpeg, "JPEG", exif=exif)
+                    _, pdf, pages = job("photo_pdf", jpeg.getvalue(), png.getvalue(), paper="original", margin=0)
+                    self.assertEqual(pages, 2)
+                    with Image.open(jpeg) as reference:
+                        expected = ImageOps.exif_transpose(reference).convert("RGB")
+                        for actual in rendered(pdf, [0], Limits(), dpi=72):
+                            self.assertEqual(actual.size, expected.size)
+                            means = ImageStat.Stat(ImageChops.difference(expected, actual.convert("RGB"))).mean
+                            self.assertLess(max(means), 6)
+                    page = PdfReader(BytesIO(pdf)).pages[1]
+                    self.assertEqual((int(page.mediabox.width), int(page.mediabox.height)), rectangle.size)
+
+    def test_explicit_small_mode_fits_a_tight_limit(self):
+        size = (3000, 1800)
+        with photo() as source, source.resize(size) as scaled:
+            with Image.frombytes("L", size, Random(42).randbytes(size[0] * size[1])).convert("RGB") as grain:
+                with Image.blend(scaled, grain, .20) as textured:
+                    buffer = BytesIO()
+                    textured.save(buffer, "JPEG", quality=96)
+        source = buffer.getvalue()
+        for mode in ("max", "balanced"):
+            result = execute({"op":"photo_pdf", "limits":{"output_mib":1}, "options":{"quality":mode}}, [source])
+            self.assertEqual(result.get("code"), "output_limit", result)
+            self.assertIn("1 МиБ", result["error"])
+        result = execute({"op":"photo_pdf", "limits":{"output_mib":1}, "options":{"quality":"small"}}, [source])
+        self.assertEqual(result.get("quality"), "small", result.get("error"))
+        self.assertLess(result["output"], 1024**2)
+
     def test_content_detection_and_ipc_frame(self):
         photo = image()
         request = {"op": "inspect", "hints": ["docx", "jpg", "csv"]}
@@ -287,6 +348,35 @@ class DocumentTelegramTests(TelegramCase):
         self.clock.now += 4
         await self.click(self.button("Отмена"))
         self.assertIsNone(await state.get_state())
+
+    async def test_limit_offers_explicit_retry_without_downloading_again(self):
+        raw = image()
+
+        async def download(_file, destination, **kwargs):
+            destination.write(raw)
+
+        async def worker(request, files, timeout):
+            self.assertEqual(files, [raw])
+            if request["op"] == "photo_pdf" and request["options"].get("quality") != "small":
+                return {"error": "Размер результата превышает лимит 7 МиБ.", "code": "output_limit"}
+            return execute(request, files)
+
+        with patch.object(self.bot, "download", new=AsyncMock(side_effect=download)) as downloads, patch(
+                "document_bot.exchange", new=AsyncMock(side_effect=worker)):
+            await self.file()
+            await self.click(self.button("Работа с файлами"))
+            self.clock.now += 3
+            await self.click(self.button("Создать PDF"))
+            await self.click(self.button("Подтвердить"))
+            self.assertIn("лимит 7 МиБ", self.session.requests[-1].text)
+            self.assertIn("с потерями", self.session.requests[-1].text)
+            self.assertFalse(any(isinstance(method, SendDocument) for method in self.session.requests))
+            self.clock.now += 8
+            await self.click(self.button("Повторить с меньшим размером"))
+            self.assertEqual(downloads.await_count, 2)  # Проверка формата и первая конвертация.
+            sent = [method for method in self.session.requests if isinstance(method, SendDocument)]
+            self.assertEqual(len(sent), 1)
+            self.assertIn("минимальный размер", sent[0].caption)
 
     async def test_revoked_or_disabled_during_conversion(self):
         for mode in ("revoke", "feature", "cancel"):

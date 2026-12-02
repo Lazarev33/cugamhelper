@@ -115,6 +115,21 @@ def parse_options(text, previous):
 
 def register(dp):
     slot = asyncio.Semaphore(1)
+    cached_retry = None
+    cache_timer = None
+
+    def discard_retry(nonce=None):
+        nonlocal cached_retry, cache_timer
+        if cached_retry and (nonce is None or cached_retry[0] == nonce):
+            cached_retry = None
+            cache_timer.cancel()
+            cache_timer = None
+
+    def retain_retry(nonce, files):
+        nonlocal cached_retry, cache_timer
+        discard_retry()
+        cached_retry = nonce, files
+        cache_timer = asyncio.get_running_loop().call_later(60, discard_retry, nonce)
 
     def button(data, title, what):
         return title, f"dc:{data['nonce']}:{what}"
@@ -262,6 +277,11 @@ def register(dp):
             lines.append("Параметры обновлены.")
         if data["operation"] == "pdf_compress":
             lines.append("В режимах balanced и small PDF становится растровым, без исходного текстового слоя.")
+        if data["operation"] == "photo_pdf":
+            quality = data.get("opts", {}).get("quality", "balanced")
+            lines.append(f"Режим: {MODE_NAMES[quality]}.")
+            if quality == "small":
+                lines.append("Фото уменьшаются до 1600 px по длинной стороне и сжимаются с потерями.")
         lines.append("Подтверди обработку или открой параметры.")
         await message.answer("\n".join(lines), reply_markup=keyboard(
             button(data, "Подтвердить", "run"), button(data, "Параметры", "help"),
@@ -307,6 +327,7 @@ def register(dp):
             return
         command = parts[2]
         if command == "cancel":
+            discard_retry(parts[1])
             await guard.cancel_operation(uid, state)
             await query.answer("Операция отменена.")
             return
@@ -314,6 +335,10 @@ def register(dp):
             await query.answer("Раздел недоступен или выполняется операция.")
             return
 
+        if command == "retry_small" and data.get("retry_photo_pdf") and data.get("operation") == "photo_pdf":
+            data = {**data, "opts": {**data.get("opts", {}), "quality": "small"}}
+            await start_job(query, state, guard, repo, data, "run")
+            return
         if command in {"inspect", "run"}:
             await start_job(query, state, guard, repo, data, command)
             return
@@ -372,6 +397,7 @@ def register(dp):
             await query.answer("Document Center занят. Попробуй позже.")
             return
         nonce = data["nonce"]
+        files = []
 
         def permitted(features):
             return features.documents and (op == "inspect" or features.enabled(OPERATIONS[op].flag))
@@ -384,14 +410,17 @@ def register(dp):
         async def transfer(limits):
             await check()
             maximum = limits.input_mib * MIB
-            files = []
-            for row in data["files"]:
-                with Download(maximum) as target:
-                    await message.bot.download(row["id"], destination=target, timeout=12)
-                    buffer = target.getvalue()
-                maximum -= len(buffer)
-                files.append(buffer)
-                await check()
+            if op == "photo_pdf" and cached_retry and cached_retry[0] == nonce:
+                files.extend(cached_retry[1])
+                discard_retry(nonce)
+            else:
+                for row in data["files"]:
+                    with Download(maximum) as target:
+                        await message.bot.download(row["id"], destination=target, timeout=12)
+                        buffer = target.getvalue()
+                    maximum -= len(buffer)
+                    files.append(buffer)
+                    await check()
             return await exchange({"op":op, "limits":asdict(limits), "options":data.get("opts", {}),
                                    "hints":[file["hint"] for file in data["files"]]}, files, limits.timeout + 1)
 
@@ -402,6 +431,15 @@ def register(dp):
                     limits = load_limits()
                     reply = await asyncio.wait_for(transfer(limits), limits.timeout + 12)
                 await check()
+                if reply.get("code") == "output_limit" and op == "photo_pdf" and data.get("opts", {}).get("quality") != "small":
+                    retain_retry(nonce, files)
+                    await state.update_data(retry_photo_pdf=True)
+                    await message.answer(f"Размер PDF превышает лимит {limits.output_mib} МиБ. "
+                                         "Можно повторить с уменьшением до 1600 px и сжатием с потерями.",
+                                         reply_markup=keyboard(button(data, "Повторить с меньшим размером", "retry_small"),
+                                                               button(data, "Отмена", "cancel")))
+                    alive = True
+                    return
                 if "error" in reply:
                     raise ValueError(reply["error"])
                 if op == "inspect":
@@ -417,7 +455,7 @@ def register(dp):
                     raise ValueError
                 content = b64decode(reply["content"], validate=True)
                 if not 0 < len(content) <= limits.output_mib * MIB:
-                    raise ValueError
+                    raise ValueError(f"Размер результата превышает лимит {limits.output_mib} МиБ." if content else "Получен пустой результат.")
                 before, after = reply["input"], len(content)
                 status = ("Файл стал больше." if after > before else
                           "Размер уменьшился." if after < before else "Размер не изменился.")
@@ -448,6 +486,7 @@ def register(dp):
                     pass
             finally:
                 if not alive and (await state.get_data()).get("nonce") == nonce:
+                    discard_retry(nonce)
                     await state.clear()
 
         if guard.submit_feature(uid, run, permitted, long=True, expires=asyncio.get_running_loop().time() + 24):

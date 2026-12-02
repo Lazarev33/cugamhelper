@@ -56,7 +56,7 @@ def run_bot():
     from aiogram.client.session.aiohttp import AiohttpSession
     from aiogram.client.telegram import TelegramAPIServer
 
-    if (LAB / "fail-candidate").exists() and (ROOT / "VERSION").read_text().strip() == "3.2.1":
+    if (LAB / "fail-candidate").exists() and (ROOT / "VERSION").read_text().strip() == "3.2.2":
         raise SystemExit("CI_SYNTHETIC_START_FAILURE")
     init = Bot.__init__
 

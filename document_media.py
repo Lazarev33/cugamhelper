@@ -27,13 +27,19 @@ OMIT = ("/Annots", "/AA", "/B", "/PresSteps", "/AF", "/Dur", "/Trans")
 logging.getLogger("pypdf").disabled = True
 
 
+class OutputLimit(DocumentError):
+    def __init__(self, maximum):
+        super().__init__(f"Размер результата превышает лимит {maximum // MIB} МиБ.")
+
+
 class Buffer(BytesIO):
     def __init__(self, maximum):
         super().__init__()
         self.maximum = maximum
 
     def write(self, value):
-        require(self.tell() + len(value) <= self.maximum, "Размер результата превышает лимит.")
+        if self.tell() + len(value) > self.maximum:
+            raise OutputLimit(self.maximum)
         return super().write(value)
 
 
@@ -87,29 +93,66 @@ def encode_image(frame, fmt, limits, quality="balanced"):
         return target.getvalue()
 
 
-def images_pdf(frames, opts, limits):
+EXIF_TRANSFORMS = {
+    2: (-1, 0, 0, 1, 1, 0), 3: (-1, 0, 0, -1, 1, 1), 4: (1, 0, 0, -1, 0, 1),
+    5: (0, -1, -1, 0, 1, 1), 6: (0, -1, 1, 0, 0, 1),
+    7: (0, 1, 1, 0, 0, 0), 8: (0, 1, -1, 0, 1, 0),
+}
+
+
+def pdf_photo_frames(files, limits, quality):
+    total = 0
+    for raw in files:
+        with image(raw, limits) as source:
+            total += source.width * source.height
+            require(total <= limits.total_megapixels * MIB, "Суммарное разрешение изображений превышает лимит.")
+            if quality != "small" and source.format == "JPEG" and source.mode in {"RGB", "L"}:
+                orientation = source.getexif().get(274, 1)
+                yield ImageReader(BytesIO(raw)), source.size, orientation
+                continue
+        for frame in photo_frames((raw,), limits):
+            size = frame.size
+            if quality == "small":
+                frame.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+            yield pdf_image(frame, limits, quality), size, 1
+
+
+def pdf_image(frame, limits, quality):
+    return (ImageReader(frame) if quality == "max" else
+            ImageReader(BytesIO(encode_image(frame, "jpg", limits, quality))))
+
+
+def images_pdf(frames, opts, limits, *, photos=False):
+    quality = opts.get("quality", "balanced" if photos else "max")
+    prepared = (pdf_photo_frames(frames, limits, quality) if photos else
+                ((pdf_image(frame, limits, quality), frame.size, 1) for frame in frames))
     with Buffer(limits.output_mib * MIB) as target:
         doc = Canvas(target, invariant=True, pageCompression=1)
         count = 0
-        for frame in frames:
+        for encoded, pixels, orientation in prepared:
             count += 1
             require(count <= limits.pages, "Количество страниц превышает лимит.")
-            scale = min(1, 8192 / max(frame.size))
-            width, height = paper(opts, tuple(x * scale for x in frame.size))
+            if orientation in (5, 6, 7, 8):
+                pixels = pixels[::-1]
+            scale = min(1, 8192 / max(pixels))
+            width, height = paper(opts, tuple(x * scale for x in pixels))
             margin = opts.get("margin", 8) * 72 / 25.4
             margin = min(margin, (min(width, height) - 1) / 2)
-            ratio = min((width - 2 * margin) / frame.width, (height - 2 * margin) / frame.height)
-            dw, dh = frame.width * ratio, frame.height * ratio
-            if opts.get("quality", "max") == "max":
-                encoded = ImageReader(frame)
-            else:
-                encoded = ImageReader(BytesIO(encode_image(frame, "jpg", limits, opts["quality"])))
+            ratio = min((width - 2 * margin) / pixels[0], (height - 2 * margin) / pixels[1])
+            dw, dh = pixels[0] * ratio, pixels[1] * ratio
             doc.setPageSize((width, height))
-            doc.drawImage(encoded, (width-dw)/2, (height-dh)/2, dw, dh)
+            doc.saveState()
+            doc.translate((width-dw)/2, (height-dh)/2)
+            doc.scale(dw, dh)
+            if orientation in EXIF_TRANSFORMS:
+                doc.transform(*EXIF_TRANSFORMS[orientation])
+            doc.drawImage(encoded, 0, 0, 1, 1)
+            doc.restoreState()
             doc.showPage()
             size = sum(len(obj.content) for obj in doc._doc.idToObject.values()
                        if hasattr(obj, "content") and isinstance(obj.content, bytes))
-            require(size <= limits.output_mib * MIB, "Размер результата превышает лимит.")
+            if size > limits.output_mib * MIB:
+                raise OutputLimit(limits.output_mib * MIB)
         require(count, "Добавь хотя бы одну страницу.")
         doc.save()
         return target.getvalue()

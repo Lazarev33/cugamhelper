@@ -114,7 +114,7 @@ echo AUTOMATIC_ROLLBACK_TO_RUNNING_V2_7_6_OK
 
 sudo rm "$lab/fail-candidate"
 install_signed
-test "$(cat "$app/VERSION")" = 3.2.1
+test "$(cat "$app/VERSION")" = 3.2.2
 test "$(readlink "$releases/previous")" = "$releases/release-legacy"
 sudo systemctl is-active tg-number-cleaner.service cugam-api.service cugam-document.socket cugam-convert.socket
 test "$(curl -fsS --max-time 8 http://localhost:8765/api/v1/health)" = '{"status":"ok"}'
@@ -138,4 +138,4 @@ for invalid in (replace(release, version="2.7.6"), replace(release, checksum="0"
     raise AssertionError("Порог версии не сработал")
 print("ROLLBACK_FLOOR_REJECTS_DOWNGRADE_AND_SUBSTITUTION")
 PY
-echo SIGNED_V3_2_1_INSTALLED_OVER_V2_7_6_OK
+echo SIGNED_V3_2_2_INSTALLED_OVER_V2_7_6_OK

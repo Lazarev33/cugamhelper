@@ -11,7 +11,7 @@ from lxml.etree import XMLSyntaxError
 from PIL import Image, UnidentifiedImageError
 from pypdf.errors import PdfReadError
 
-from document_media import (JOBS, images_pdf, word_images, word_text, text_pdf, write_pdf,
+from document_media import (JOBS, OutputLimit, images_pdf, word_images, word_text, text_pdf, write_pdf,
                             rendered, selected, zip_files, photo_frames, encode_image, image_transform)
 from document_office import capabilities, excel_export, csv_xlsx, word_export, office_temp_pdf, ocr_frames
 from document_spec import OPERATIONS, IMAGE_KINDS, limits_from, MAX_RESPONSE
@@ -132,7 +132,7 @@ def convert(raws, kinds, operation, opts, limits):
     deadline = monotonic() + limits.timeout
     if kind in IMAGE_KINDS:
         if operation == "photo_pdf":
-            return "pdf", images_pdf(photo_frames(raws, limits), opts, limits), len(raws)
+            return "pdf", images_pdf(raws, opts, limits, photos=True), len(raws)
         if operation == "photo_word":
             return "docx", word_images(raws, opts, limits), len(raws)
         if operation.startswith("ocr_"):
@@ -184,12 +184,16 @@ def execute(request, raws):
                 and (len(raws) == 1 or OPERATIONS[opcode].multiple), "Операция недоступна для этого формата.")
         opts = options(request.get("options", {}))
         fmt, data, count = convert(raws, kinds, opcode, opts, limits)
-        require(0 < len(data) <= limits.output_mib * MIB, "Результат пуст или превышает лимит.")
+        require(data, "Получен пустой результат.")
+        if len(data) > limits.output_mib * MIB:
+            raise OutputLimit(limits.output_mib * MIB)
         if fmt == "pdf":
             count = len(pdf_reader(data, limits).pages)
         size = sum(map(len, raws))
         return {"format": fmt, "content": b64encode(data).decode("ascii"), "input": size, "output": len(data),
-                "pages": count, "quality": opts.get("quality", "max" if opcode in {"photo_pdf","pdf_compress"} else "balanced")}
+                "pages": count, "quality": opts.get("quality", "max" if opcode == "pdf_compress" else "balanced")}
+    except OutputLimit as error:
+        return {"error": str(error), "code": "output_limit"}
     except DocumentError as error:
         return {"error": str(error)}
     except (OSError, ValueError, ArithmeticError, RecursionError, KeyError, TypeError, MemoryError,
