@@ -33,6 +33,13 @@ if len(sys.argv) == 2:
                 pass
             else:
                 raise AssertionError("Worker может отправлять данные на внешний Unix-сокет")
+    relative = next(line[3:].lstrip("/") for line in Path("/proc/self/cgroup").read_text().splitlines()
+                    if line.startswith("0::"))
+    cgroup = Path("/sys/fs/cgroup", relative)
+    assert (cgroup / "memory.swap.max").read_text().strip() == "0", "Swap доступен worker"
+    assert int((cgroup / "memory.max").read_text()) <= 768 * 1024**2, "Нет лимита памяти cgroup"
+    quota, period = (cgroup / "cpu.max").read_text().split()
+    assert quota != "max" and int(quota) <= int(period), "Нет лимита CPU"
 for where in ("/opt/tg-number-cleaner/forbidden", "/var/lib/payload-synthetic"):
     try:
         Path(where).write_text("SYNTHETIC")
