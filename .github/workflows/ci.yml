@@ -21,7 +21,8 @@ jobs:
           python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: requirements.lock
-      - run: python -m pip install --require-hashes --only-binary=:all: -r requirements.lock
+      - run: >-
+          python -m pip install --require-hashes --only-binary=:all: -r requirements.lock
       - run: python -m pip check
       - run: bash -n install.sh tooling/isolation_ci.sh tooling/deployment_ci.sh
       - name: Regressions without installing system engines
@@ -58,7 +59,8 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements.lock
-      - run: python -m pip install --require-hashes --only-binary=:all: -r requirements.lock
+      - run: >-
+          python -m pip install --require-hashes --only-binary=:all: -r requirements.lock
       - name: Install LibreOffice, Tesseract rus and eng, and DejaVu in the Ubuntu VM
         timeout-minutes: 6
         run: |

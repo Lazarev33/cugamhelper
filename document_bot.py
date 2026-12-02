@@ -120,16 +120,21 @@ def register(dp):
     slot = asyncio.Semaphore(1)
     cached_retry = None
     cache_timer = None
-    cancelled_albums = OrderedDict()
+    seen_albums = OrderedDict()
 
     def discard_old_albums():
-        while cancelled_albums and (next(iter(cancelled_albums.values())) <= monotonic()
-                                    or len(cancelled_albums) > 256):
-            cancelled_albums.popitem(last=False)
+        while seen_albums and (next(iter(seen_albums.values())) <= monotonic() or len(seen_albums) > 256):
+            seen_albums.popitem(last=False)
 
-    def cancelled_album(uid, album):
+    def seen_album(uid, album):
         discard_old_albums()
-        return album and (uid, album) in cancelled_albums
+        return album and (uid, album) in seen_albums
+
+    def remember_album(uid, album):
+        key = (uid, album)
+        seen_albums[key] = monotonic() + 60
+        seen_albums.move_to_end(key)
+        discard_old_albums()
 
     def discard_retry(nonce=None):
         nonlocal cached_retry, cache_timer
@@ -179,6 +184,7 @@ def register(dp):
         data = {"nonce": token_hex(6), "at": monotonic(), "files": list(files)}
         if files and files[0].get("album"):
             data["album_until"] = monotonic() + ALBUM_QUIET_SECONDS
+            remember_album(message.from_user.id, files[0]["album"])
         await state.set_state(DocumentFlow.collect)
         await state.set_data(data)
         if direct:
@@ -208,7 +214,7 @@ def register(dp):
         if not guard.features.documents:
             raise SkipHandler
         uid = message.from_user.id
-        if cancelled_album(uid, message.media_group_id):
+        if seen_album(uid, message.media_group_id):
             return
         if not guard.busy(uid):
             guard.service(uid, lambda: open_session(message, state, guard, [source(message)], direct=True))
@@ -216,10 +222,13 @@ def register(dp):
     @dp.message(StateFilter(DocumentFlow.collect, DocumentFlow.options), F.photo | F.document)
     async def add_file(message, state, guard):
         uid = message.from_user.id
-        if cancelled_album(uid, message.media_group_id) or not guard.features.documents:
+        if not guard.features.documents:
             return
         data = await state.get_data()
         if not data.get("nonce"):
+            return
+        album = message.media_group_id
+        if seen_album(uid, album) and not any(item.get("album") == album for item in data["files"]):
             return
         if guard.heavy.ticket(uid):
             if message.media_group_id and data["files"] and data["files"][-1].get("album") == message.media_group_id:
@@ -248,11 +257,12 @@ def register(dp):
             new["nonce"] = data["nonce"]
         if message.media_group_id:
             new["album_until"] = monotonic() + ALBUM_QUIET_SECONDS
+            remember_album(uid, message.media_group_id)
         await state.set_state(DocumentFlow.collect)
         await state.set_data(new)
         guard.service(uid, lambda: message.answer(
             f"Файлов в подборке: {len(files)}. Добавь ещё или выбери действие.",
-            reply_markup=menu(new, guard)))
+            reply_markup=menu(new, guard)), essential=bool(message.media_group_id))
 
     @dp.message(StateFilter(DocumentFlow.collect, DocumentFlow.options), F.text & ~F.text.startswith("/"))
     async def update(message, state, guard):
@@ -352,12 +362,6 @@ def register(dp):
         command = parts[2]
         if command == "cancel":
             discard_retry(parts[1])
-            for item in data["files"]:
-                if item.get("album"):
-                    key = (uid, item["album"])
-                    cancelled_albums[key] = monotonic() + 60
-                    cancelled_albums.move_to_end(key)
-            discard_old_albums()
             await guard.cancel_operation(uid, state)
             await query.answer("Операция отменена.")
             return
