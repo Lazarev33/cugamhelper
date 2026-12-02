@@ -26,7 +26,8 @@ from document_spec import DOC_KEYS, load_limits
 from dataclasses import asdict
 from features import DEFAULT_FEATURES, FEATURES_PATH, GROUPS, load_features, parse_features
 from deployment import (
-    APP_DIR, SERVICE, API_SERVICE, api_probe, api_settings, start_api_and_check, check_worker, CONFIG_DIR, DeploymentError, maintenance_lock, service_active, update, start_and_check, remote_revision, release_label,
+    APP_DIR, SERVICE, API_SERVICE, api_probe, api_settings, start_api_and_check, CONFIG_DIR, DeploymentError, maintenance_lock, service_active, update, start_and_check, remote_revision, release_label,
+    WORKER_SOCKETS, worker_listener, worker_readiness,
 )
 
 ENV_FILE = Path("/etc/tg-number-cleaner/bot.env")
@@ -368,9 +369,10 @@ def diagnostics():
         return False
     checks = [
         ("Настройки и токен (открой мастер)", settings_check),
-        ("Служба (посмотри журнал)", service_active),
-        ("SQLite (проверь запуск службы)", db_check),
         ("API на loopback (проверь службу cugam-api)", api_probe),
+        ("SQLite (проверь запуск службы)", db_check),
+        ("Telegram-бот (посмотри журнал)", service_active),
+        *((label, lambda path=path: worker_listener(path)) for label, path in WORKER_SOCKETS.items()),
         ("Файлы релиза (переустанови выпуск)", lambda: all((APP_DIR / p).is_file() for p in (APP_DIR / "deploy-files.txt").read_text().splitlines())),
         ("Python и библиотеки (переустанови выпуск)", libraries),
         ("GitHub (проверь HTTPS)", remote_revision),
@@ -442,8 +444,8 @@ def infra_action(action):
 
 
 def worker_status():
-    check_worker()
-    print("Worker ответил через IPC. Проверки полномочий см. в отчёте испытаний.")
+    for label, status in worker_readiness():
+        print(f"{label} · {status}")
 
 
 def storage_action(action):

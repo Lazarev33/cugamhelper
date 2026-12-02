@@ -16,11 +16,12 @@ from zipfile import ZipFile
 from docx import Document
 from docx.table import Table
 from openpyxl import Workbook, load_workbook
-from openpyxl.utils.cell import range_boundaries
+from openpyxl.utils.cell import coordinate_to_tuple, range_boundaries
+from xml.etree.ElementTree import iterparse
 from PIL import ImageOps
 from pypdf import PdfReader
 
-from document_media import Buffer, FONT, write_pdf
+from document_media import Buffer, FONT, OutputLimit, write_pdf
 from document_validation import decode_text, MIB, require, DocumentError
 
 LO = Path("/usr/bin/libreoffice")
@@ -109,19 +110,27 @@ def office_temp_pdf(raw, kind, opts, limits, deadline):
         return read_result(folder / "input.pdf", limits.output_mib * MIB)
 
 
-def read_result(path, maximum):
-    require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= maximum,
-            "Нет корректного результата в пределах лимита.")
+def read_result(path, maximum, *, allow_empty=False):
+    require(path.is_file() and not path.is_symlink(), "Движок не создал файл результата.")
+    if path.stat().st_size > maximum:
+        raise OutputLimit(maximum)
     with path.open("rb") as file:
         result = file.read(maximum + 1)
-    require(len(result) <= maximum, "Размер результата превышает лимит.")
+    if len(result) > maximum:
+        raise OutputLimit(maximum)
+    require(allow_empty or result, "Движок создал пустой файл результата.")
     return result
 
 
-def selected_sheets(book, opts):
+def selected_sheets(book, opts, *, printing=False):
     sheet = opts.get("sheet", 0)
     require(0 <= sheet <= len(book.worksheets), "Лист отсутствует.")
-    return [book.worksheets[sheet - 1]] if sheet else list(book.worksheets)
+    chosen = [book.worksheets[sheet - 1]] if sheet else list(book.worksheets)
+    if printing:
+        visible = [item for item in chosen if item.sheet_state == "visible"]
+        require(visible, "Выбран скрытый лист. Открой лист в Excel или выбери видимый лист.")
+        return visible
+    return chosen
 
 
 def cells_bounds(sheet, opts):
@@ -134,19 +143,44 @@ def cells_bounds(sheet, opts):
     return a, b, c, d
 
 
+XL_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+
+
+def require_formula_cache(archive, sheet, bounds, deadline):
+    a, b, c, d = bounds
+    # Кеш пустого строкового результата сериализуется как t=str и присутствующий v.
+    with archive.open(sheet._worksheet_path) as source:
+        for _, row in iterparse(source, events=("end",)):
+            if row.tag != XL_NS + "row":
+                continue
+            require(monotonic() < deadline, "Истёк срок проверки сохранённых значений Excel.")
+            for cell in row:
+                if cell.tag != XL_NS + "c" or cell.find(XL_NS + "f") is None:
+                    continue
+                address = cell.get("r")
+                require(address, "Формула Excel не содержит адрес ячейки.")
+                y, x = coordinate_to_tuple(address)
+                if b <= y <= d and a <= x <= c:
+                    value = cell.find(XL_NS + "v")
+                    if value is None or (value.text is None and cell.get("t") != "str"):
+                        raise DocumentError(f"Лист «{sheet.title[:31]}», {address}: формула без сохранённого значения. "
+                                            "Пересчитай и сохрани книгу в Excel или вставь значения.")
+            row.clear()
+
+
 def excel_pdf_source(raw, opts, limits):
     # Читаются только значения из кэша. Формулы и внешние связи не попадают в LibreOffice.
     raw_book = load_workbook(BytesIO(raw), read_only=True, keep_links=False)
     data = load_workbook(BytesIO(raw), keep_links=False, data_only=True)
     try:
-        chosen = selected_sheets(data, opts)
+        chosen = selected_sheets(data, opts, printing=True)
+        deadline = monotonic() + limits.timeout
+        with ZipFile(BytesIO(raw)) as archive:
+            for sheet in chosen:
+                # LibreOffice получает весь лист, включая ячейки за областью печати.
+                require_formula_cache(archive, raw_book[sheet.title], cells_bounds(sheet, {}), deadline)
         for sheet in chosen:
-            a, b, c, d = cells_bounds(sheet, opts)
-            original = raw_book[sheet.title]
-            for row in original.iter_rows(min_row=b, max_row=d, min_col=a, max_col=c):
-                for cell in row:
-                    if cell.data_type == "f" and data[sheet.title][cell.coordinate].value is None:
-                        raise DocumentError("В диапазоне есть формулы без сохранённых значений. Сохрани значения в Excel.")
+            cells_bounds(sheet, opts)
             if opts.get("range"):
                 sheet.print_area = opts["range"]
             if opts.get("orientation") in {"landscape", "portrait"}:
@@ -190,6 +224,10 @@ def excel_export(raw, opts, limits, csv_format):
     separator = "," if csv_format else "\t"
     try:
         sheets = selected_sheets(book, opts)
+        deadline = monotonic() + limits.timeout
+        with ZipFile(BytesIO(raw)) as archive:
+            for sheet in sheets:
+                require_formula_cache(archive, sheet, cells_bounds(sheet, opts), deadline)
         def entries():
             total = 0
             for number, sheet in enumerate(sheets, 1):
@@ -243,16 +281,39 @@ def csv_xlsx(raw, opts, limits):
 
 def word_export(raw):
     document = Document(BytesIO(raw))
-    lines = []
-    for entry in document.iter_inner_content():
-        if isinstance(entry, Table):
-            lines.extend("\t".join(cell.text for cell in row.cells) for row in entry.rows)
-        else:
-            lines.append(entry.text)
-    return "\n".join(lines)
+    def blocks(container):
+        for entry in container.iter_inner_content():
+            if isinstance(entry, Table):
+                seen = set()
+                for row in entry.rows:
+                    cells = []
+                    for cell in row.cells:
+                        if cell._tc not in seen:
+                            seen.add(cell._tc)
+                            cells.append("\n".join(blocks(cell)))
+                    if cells:
+                        yield "\t".join(cells)
+            else:
+                yield entry.text
+
+    def sections(kind):
+        seen = set()
+        for section in document.sections:
+            variants = [kind]
+            if section.different_first_page_header_footer:
+                variants.append("first_page_" + kind)
+            if document.settings.odd_and_even_pages_header_footer:
+                variants.append("even_page_" + kind)
+            for name in variants:
+                item = getattr(section, name)
+                if not item.is_linked_to_previous and item.part.partname not in seen:
+                    seen.add(item.part.partname)
+                    yield from blocks(item)
+
+    return "\n".join((*sections("header"), *blocks(document), *sections("footer")))
 
 
-def ocr_frames(frames, operation, opts, limits, deadline):
+def ocr_frames(frames, operation, opts, limits, deadline, page_numbers=None):
     locale = opts.get("lang", "rus+eng")
     installed = set(capabilities()["languages"])
     require(locale in LANGUAGES and set(locale.split("+")) <= installed, "Выбранный язык OCR не установлен.")
@@ -270,12 +331,16 @@ def ocr_frames(frames, operation, opts, limits, deadline):
             result = target.with_suffix("." + mode)
             result.unlink(missing_ok=True)
             run_tool([OCR, source, target, "-l", locale, "--dpi", "150", mode], folder, deadline)
-            raw = read_result(result, limits.output_mib * MIB)
+            raw = read_result(result, limits.output_mib * MIB, allow_empty=mode == "txt")
             if mode == "pdf":
                 readers.append((PdfReader(BytesIO(raw), strict=True), [0]))
             else:
-                text.append(raw.decode("utf-8"))
-        require(bool(text or readers), "OCR не нашёл текста.")
+                try:
+                    text.append(raw.decode("utf-8").strip("\r\n\f"))
+                except UnicodeError as error:
+                    raise DocumentError("Движок OCR вернул повреждённый текст.") from error
     if readers:
         return write_pdf(readers, {}, limits)
-    return "\n\n".join(text)
+    require(any(value.strip() for value in text), "OCR не нашёл текста ни на одной странице.")
+    return "\n\n".join(value if value.strip() else f"[Страница {number}: текст не распознан]"
+                        for number, value in zip(page_numbers or range(1, len(text) + 1), text))

@@ -245,7 +245,12 @@ class Source:
             if mode == "align":
                 self.alignment_report = True
                 if not previous_columns:
-                    self.sheet.insert_rows(1, REPORT_HEADER - int(opts.get("header", 0)))
+                    offset = REPORT_HEADER - int(opts.get("header", 0))
+                    self.sheet.insert_rows(1, offset)
+                    for index in sorted(self.sheet.row_dimensions, reverse=True):
+                        dim = self.sheet.row_dimensions.pop(index)
+                        dim.index = index + offset
+                        self.sheet.row_dimensions[dim.index] = dim
                     for cell in self.sheet._cells.values():
                         if cell.hyperlink:
                             cell.hyperlink.ref = cell.coordinate
@@ -359,6 +364,12 @@ class Source:
                 if self.alignment_report:
                     summary = style_report(self.sheet, width, self.a, self.b, self.link, matched, extra,
                                            self.positions[0], extra_start)
+                    last_column = get_column_letter(width)
+                    self.sheet.print_area = f"A1:{last_column}{self.sheet.max_row}"
+                    if self.sheet.print_title_rows:
+                        self.sheet.print_title_rows = f"1:{REPORT_HEADER}"
+                    if self.sheet.auto_filter.ref:
+                        self.sheet.auto_filter.ref = f"A{REPORT_HEADER}:{last_column}{self.sheet.max_row}"
             else:
                 saved={(i,c):deepcopy(self.rows[i][c]._tc) for i in set(moves.values()) for c in cols}
                 for i in range(self.start,max([len(self.rows)-1,*moves])+1):
@@ -378,6 +389,11 @@ class Source:
                 reopened=load_workbook(BytesIO(stream.getvalue()), rich_text=True)[self.sheet.title]
                 if summary is not None and (not report_columns(reopened) or
                         tuple(reopened.cell(row, 2).value for row in range(2, 8)) != summary or
+                        reopened.print_area != self.sheet.print_area or
+                        reopened.print_title_rows != self.sheet.print_title_rows or
+                        reopened.auto_filter.ref != self.sheet.auto_filter.ref or
+                        {idx: dict(dim) for idx, dim in reopened.row_dimensions.items()} !=
+                        {idx: dict(dim) for idx, dim in self.sheet.row_dimensions.items()} or
                         reopened.freeze_panes != "A10" or any(cell.value is not None for cell in reopened[8])):
                     raise ValueError("Контрольное чтение XLSX обнаружило ошибку в отчёте.")
                 for position, record in expected_cells.items():

@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlencode
 from hmac import compare_digest
 from shutil import disk_usage
 import re
+import sqlite3
 import subprocess
 
 from fastapi import Request
@@ -510,9 +511,14 @@ def install(app, service, features, config):
                        table(("Показатель", "Значение"), [(e(k), e(v)) for k, v in aggregate.items()])) + card("Anti-Abuse", table(("Параметр", "Значение", "Диапазон"), rows) +
                                      "<p>Ограничения меняются в панели VPS.</p>")
         if path == "/diagnostics":
+            from deployment import worker_readiness
             status = repo.db.execute("PRAGMA quick_check(1)").fetchone()[0] if params.get("check") == "sqlite" else None
-            return PAGES[path], card("Локальная проверка", "<p>API отвечает. " +
-                                     ("SQLite: " + e(status) if status else "Проверка SQLite не запускалась.") + "</p>" +
+            components = [("HTTP API", "Отвечает"),
+                          ("SQLite", ("Проверка пройдена" if status == "ok" else "Ошибка проверки") if status
+                           else "Доступна. Проверка целостности не запускалась"),
+                          ("Telegram-бот", service_info()[0]), *worker_readiness()]
+            return PAGES[path], card("Компоненты", table(("Компонент", "Состояние"),
+                                     [(e(label), e(state)) for label, state in components]) +
                                      link(url(path, check="sqlite"), "Проверить SQLite") +
                                      "<p>" + e(last_check.get("label", "Telegram API: проверка не запускалась.")) + "</p>" +
                                      form("/web/telegram-check", hidden("check", "telegram"), "Проверить Telegram API", csrf=actor.csrf) +
@@ -534,6 +540,11 @@ def install(app, service, features, config):
             if error.status in {401, 403}:
                 return redirect("/login")
             return HTMLResponse("<h1>Запись недоступна</h1>", status_code=error.status)
+        except sqlite3.Error:
+            if path == "/diagnostics":
+                return HTMLResponse("<h1>Диагностика недоступна</h1><p>HTTP API отвечает. SQLite недоступна.</p>",
+                                    status_code=503)
+            raise
         except ValueError:
             return redirect(path, "form_error")
 

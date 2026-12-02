@@ -97,9 +97,10 @@ def office(raw, limits):
             require(total <= limits.expanded_mib * MIB and
                     (entry.file_size <= 262144 or entry.file_size <= 180 * max(1, entry.compress_size)),
                     "Распакованный объём офисного пакета превышает лимит.")
+            require(not lower.endswith(".svg"), "В документ встроен SVG. Замени его изображением PNG и сохрани копию.")
             require(not any(part in lower for part in ("vbaproject", "/externallinks/", "embeddings/",
                          "activex/", "connections.xml", "objectreplacements/", "basic/", "scripts/"))
-                    and not lower.endswith((".bin", ".zip", ".jar", ".exe", ".js", ".svg", ".xlsm", ".docm", ".pptm")),
+                    and not lower.endswith((".bin", ".zip", ".jar", ".exe", ".js", ".xlsm", ".docm", ".pptm")),
                     "Вложенные и активные элементы офисных документов не поддерживаются.")
             names.add(name)
         matches = [kind for path, kind in (("word/document.xml", "docx"), ("xl/workbook.xml", "xlsx"),
@@ -148,6 +149,14 @@ def pdf_reader(raw, limits, *, active=True):
                 pending.extend(node)
     require(0 < len(reader.pages) <= limits.pages, "Количество страниц PDF превышает лимит.")
     return reader
+
+
+PDF_FLATTEN = "PDF содержит поля формы или аннотации. Сохрани плоскую копию и проверь, что значения видны."
+
+
+def pdf_has_annotations(reader):
+    return bool(reader.root_object.get("/AcroForm") or
+                any("/Annots" in page and page["/Annots"] for page in reader.pages))
 
 
 def detect(raw, limits: Limits, hint=""):

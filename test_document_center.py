@@ -20,10 +20,10 @@ from pypdf import PdfReader, PdfWriter
 from reportlab.pdfgen.canvas import Canvas
 
 from document_bot import choices
-from document_engine import execute
+from document_engine import execute, ocr_result
 from document_ipc import pack, unpack
 from document_media import FONT, rendered
-from document_office import capabilities, run_tool
+from document_office import capabilities, excel_pdf_source, run_tool
 from document_spec import DOC_KEYS, Limits, load_limits
 from document_validation import DocumentError
 from features import DEFAULT_FEATURES, Features
@@ -116,6 +116,61 @@ def open_document(text, *, slides=False):
 
 
 class DocumentEngineTests(unittest.TestCase):
+    def test_pdf_forms_and_annotations_are_rejected_before_conversion(self):
+        for structure in ("form", "annotation"):
+            output = BytesIO()
+            canvas = Canvas(output)
+            canvas.drawString(50, 240, "Synthetic")
+            if structure == "form":
+                canvas.acroForm.textfield(name="quantity", value="12345", x=50, y=110)
+                canvas.acroForm.checkbox(name="marked", checked=True, x=50, y=50)
+            else:
+                canvas.textAnnotation("Synthetic note", Rect=(50, 50, 70, 70))
+            canvas.showPage()
+            canvas.drawString(50, 100, "Page two")
+            canvas.showPage()
+            canvas.save()
+            raw = output.getvalue()
+            found = execute({"op":"inspect"}, [raw])
+            self.assertIn("плоскую копию", found["files"][0]["restriction"])
+            for operation in ("pdf_merge", "pdf_split", "pdf_extract", "pdf_remove", "pdf_order",
+                              "pdf_rotate", "pdf_compress"):
+                sources = [pdf("plain"), raw] if operation == "pdf_merge" else [raw]
+                for mode in (("max", "small") if operation == "pdf_compress" else ("max",)):
+                    with self.subTest(structure=structure, operation=operation, mode=mode):
+                        result = execute({"op": operation, "options": {"quality":mode,"pages":"1","rotation":90}}, sources)
+                        self.assertIn("плоскую копию", result["error"])
+                        self.assertNotIn("content", result)
+
+    def test_xlsx_text_distinguishes_formula_caches(self):
+        book = Workbook()
+        book.active.title = "Расчёт"
+        book.active.append(["001", "=2+3", "=2+4", None, "=\"\"", ""])
+        book.create_sheet("Второй").append(["проверено"])
+        original = BytesIO()
+        book.save(original)
+        output = BytesIO()
+        with ZipFile(original) as source, ZipFile(output, "w", ZIP_DEFLATED) as target:
+            for name in source.namelist():
+                content = source.read(name)
+                if name == "xl/worksheets/sheet1.xml":
+                    content = content.replace(b"<f>2+3</f><v></v>", b"<f>2+3</f><v>5</v>")
+                    content = content.replace(b'<c r="E1"><f>', b'<c r="E1" t="str"><f>')
+                target.writestr(name, content)
+        raw = output.getvalue()
+        for operation, separator in (("excel_csv", ","), ("office_text", "\t")):
+            with self.subTest(operation=operation):
+                fail = execute({"op":operation}, [raw])
+                self.assertIn("Расчёт», C1: формула без сохранённого значения", fail["error"])
+                _, content, _ = job(operation, raw, sheet=1, range="A1:B1")
+                self.assertEqual(content.decode("utf-8-sig"), f"001{separator}5\n")
+                _, content, _ = job(operation, raw, sheet=1, range="D1:F1")
+                self.assertEqual(content.decode("utf-8-sig"), separator * 2 + "\n")
+                kind, bundle, _ = job(operation, raw, range="A1:B1")
+                self.assertEqual(kind, "zip")
+                with ZipFile(BytesIO(bundle)) as archive:
+                    self.assertEqual(len(archive.namelist()), 2)
+
     def test_high_resolution_jpeg_stays_compressed(self):
         size = (3900, 2500)
         with photo() as original, original.resize(size, Image.Resampling.LANCZOS) as scaled:
@@ -154,6 +209,129 @@ class DocumentEngineTests(unittest.TestCase):
                             self.assertLess(max(means), 6)
                     page = PdfReader(BytesIO(pdf)).pages[1]
                     self.assertEqual((int(page.mediabox.width), int(page.mediabox.height)), rectangle.size)
+
+    def test_large_photo_album_keeps_original_dct_and_fits_default_limits(self):
+        size = (3000, 2200)
+        sources = []
+        with photo() as original, original.resize(size) as scaled:
+            for seed in (51, 52):
+                with Image.frombytes("L", size, Random(seed).randbytes(size[0] * size[1])).convert("RGB") as grain:
+                    with Image.blend(scaled, grain, .073) as textured:
+                        buffer = BytesIO()
+                        textured.save(buffer, "JPEG", quality=96)
+                        sources.append(buffer.getvalue())
+        self.assertGreater(sum(map(len, sources)), 5.6 * 1024**2)
+        self.assertLessEqual(sum(map(len, sources)), 6 * 1024**2)
+        _, output, count = job("photo_pdf", *sources)
+        self.assertEqual(count, 2)
+        self.assertLessEqual(len(output), 7 * 1024**2)
+        for raw, page in zip(sources, PdfReader(BytesIO(output)).pages, strict=True):
+            stream = next(iter(page["/Resources"]["/XObject"].values())).get_object()
+            self.assertEqual(list(stream["/Filter"]), ["/DCTDecode"])
+            self.assertEqual(stream.get_data(), raw)
+        self.assertEqual(sum(1 for _ in rendered(output, [0, 1], Limits(), dpi=72)), 2)
+
+    def test_resize_keeps_format_and_transparency(self):
+        for fmt, extension in (("PNG","png"), ("WEBP","webp"), ("TIFF","tiff"), ("BMP","bmp"), ("JPEG","jpg")):
+            with self.subTest(fmt=fmt):
+                alpha = fmt in {"PNG", "WEBP"}
+                frame = Image.new("RGBA" if alpha else "RGB", (80, 40), (255, 80, 0, 0) if alpha else "red")
+                if alpha:
+                    frame.paste((0, 0, 200, 255), (40, 0, 80, 40))
+                source = BytesIO()
+                kwargs = {"lossless": True} if fmt == "WEBP" else {}
+                if fmt == "JPEG":
+                    exif = frame.getexif()
+                    exif[274] = 6
+                    kwargs["exif"] = exif
+                frame.save(source, fmt, **kwargs)
+                suffix, output, _ = job("image_resize", source.getvalue(), width=40, height=40)
+                with Image.open(BytesIO(output)) as resized:
+                    self.assertEqual((suffix, resized.format), (extension, fmt))
+                    self.assertEqual(resized.size, (20, 40) if fmt == "JPEG" else (40, 20))
+                    if alpha:
+                        self.assertEqual(resized.convert("RGBA").getchannel("A").getpixel((2, 7)), 0)
+        palette = Image.new("P", (80, 40), color=1)
+        palette.putpalette([0,0,0,255,255,0] + [0]*762)
+        palette.paste(0, (0, 0, 40, 40))
+        source = BytesIO()
+        palette.save(source, "PNG", transparency=0)
+        _, output, _ = job("image_resize", source.getvalue(), width=40, height=40)
+        with Image.open(BytesIO(output)) as resized:
+            self.assertEqual(resized.getpixel((2, 5))[3], 0)
+            self.assertEqual(resized.getpixel((36, 5))[3], 255)
+
+    def test_docx_text_includes_distinct_headers_footers_and_nested_table(self):
+        doc = Document()
+        doc.sections[0].header.paragraphs[0].text = "FIRST-HEADER"
+        doc.sections[0].footer.paragraphs[0].text = "SHARED-FOOTER"
+        doc.add_paragraph("BODY")
+        cell = doc.add_table(rows=1, cols=1).cell(0, 0)
+        cell.text = "OUTER-CELL"
+        cell.add_table(rows=1, cols=1).cell(0, 0).text = "INNER-CELL"
+        section = doc.add_section()
+        section.header.is_linked_to_previous = False
+        section.header.paragraphs[0].text = "SECOND-HEADER"
+        doc.add_section()
+        source = BytesIO()
+        doc.save(source)
+        _, output, _ = job("office_text", source.getvalue())
+        text = output.decode()
+        markers = ["FIRST-HEADER", "SECOND-HEADER", "BODY", "OUTER-CELL", "INNER-CELL", "SHARED-FOOTER"]
+        self.assertEqual([text.count(marker) for marker in markers], [1] * len(markers))
+        self.assertEqual([text.index(marker) for marker in markers], sorted(text.index(marker) for marker in markers))
+
+    def test_ocr_marks_empty_pages_but_rejects_empty_or_damaged_result(self):
+        frames = [Image.new("RGB", (24, 24)) for _ in range(2)]
+
+        def replies(contents):
+            values = iter(contents)
+            def run(argv, *_args):
+                if (value := next(values)) is not None:
+                    argv[2].with_suffix(".txt").write_bytes(value)
+            return run
+
+        with patch("document_office.capabilities", return_value={"languages": ["rus", "eng"]}):
+            for mode in ("ocr_txt", "ocr_word"):
+                with patch("document_office.run_tool", side_effect=replies((b"", "SYNTHETIC ТЕКСТ\n".encode()))):
+                    fmt, output, count = ocr_result(frames, mode, {}, Limits(), monotonic() + 5, 2, page_numbers=[3, 4])
+                self.assertEqual(count, 2)
+                text = output.decode() if fmt == "txt" else "\n".join(p.text for p in Document(BytesIO(output)).paragraphs)
+                self.assertIn("Страница 3: текст не распознан", text)
+                self.assertIn("SYNTHETIC ТЕКСТ", text)
+            for value, message in ((b"", "ни на одной"), (None, "не создал"),
+                                   (b"\xff", "повреждённый"), (b"X" * (7*1024**2 + 1), "лимит 7 МиБ")):
+                with patch("document_office.run_tool", side_effect=replies((value, value))):
+                    with self.assertRaisesRegex(DocumentError, message):
+                        ocr_result(frames, "ocr_txt", {}, Limits(), monotonic() + 5, 2)
+
+    def test_excel_pdf_scope_excludes_hidden_and_very_hidden_sheets(self):
+        book = Workbook()
+        book.active.title = "Visible"
+        book.active["A1"] = "VISIBLE"
+        for state in ("hidden", "veryHidden"):
+            sheet = book.create_sheet(state)
+            sheet.sheet_state = state
+            sheet["A1"] = "=1+2"
+        source = BytesIO()
+        book.save(source)
+        for num in (2, 3):
+            with self.assertRaisesRegex(DocumentError, "скрытый лист"):
+                excel_pdf_source(source.getvalue(), {"sheet": num}, Limits())
+        output = load_workbook(BytesIO(excel_pdf_source(source.getvalue(), {}, Limits())))
+        self.assertEqual(output.sheetnames, ["Visible"])
+        self.assertEqual(output["Visible"]["A1"].value, "VISIBLE")
+
+    def test_office_svg_rejection_explains_raster_alternative(self):
+        doc = Document()
+        doc.add_picture(BytesIO(image(fmt="PNG")))
+        source = BytesIO()
+        doc.save(source)
+        self.assertEqual(execute({"op":"inspect"}, [source.getvalue()])["files"][0]["kind"], "docx")
+        target = BytesIO(source.getvalue())
+        with ZipFile(target, "a") as archive:
+            archive.writestr("word/media/image2.svg", '<svg xmlns="http://www.w3.org/2000/svg"/>')
+        self.assertIn("Замени его изображением PNG", execute({"op":"inspect"}, [target.getvalue()])["error"])
 
     def test_explicit_small_mode_fits_a_tight_limit(self):
         size = (3000, 1800)
@@ -338,16 +516,45 @@ class DocumentTelegramTests(TelegramCase):
     async def test_album_order_and_cancel(self):
         await self.click("dc:open")
         await self.file(21, "synthetic", "png")
+        await self.click(self.button("Проверить формат и выбрать действие"), settle=False)
+        self.assertIn("Получаю альбом", self.session.requests[-1].text)
         await self.file(20, "synthetic", "png")
         from bot import dp
         state = dp.fsm.get_context(bot=self.bot, chat_id=42, user_id=42)
         self.assertEqual([entry["id"] for entry in (await state.get_data())["files"]], ["test-20","test-21"])
+        self.assertIn("Файлов в подборке: 2", self.session.requests[-1].text)
         await self.file(22, "synthetic", "png")
         self.assertIn("Лимит", self.session.requests[-1].text)
         self.assertEqual(len((await state.get_data())["files"]), 2)
         self.clock.now += 4
         await self.click(self.button("Отмена"))
         self.assertIsNone(await state.get_state())
+        await self.file(23, "synthetic", "png")
+        self.assertIsNone(await state.get_state())
+
+    async def test_expired_document_queue_reports_once_and_allows_retry(self):
+        blocked = asyncio.Event()
+        exchange = AsyncMock(side_effect=lambda request, files, timeout: execute(request, files))
+
+        async def download(_file, destination, **kwargs):
+            destination.write(image())
+
+        with patch.object(self.bot, "download", new=AsyncMock(side_effect=download)), patch(
+                "document_bot.exchange", exchange), patch("document_bot.DOCUMENT_QUEUE_TIMEOUT", 0.025):
+            await self.file()
+            for uid in range(99, 99 + self.guard.heavy.long_parallel):
+                self.assertTrue(self.guard.heavy.submit(uid, blocked.wait, long=True))
+            await self.click(self.button("Работа с файлами"), settle=False)
+            await asyncio.sleep(.06)
+            self.assertEqual(sum("до истечения срока ожидания" in getattr(req, "text", "")
+                                 for req in self.session.requests), 1)
+            exchange.assert_not_awaited()
+            blocked.set()
+            await self.settle()
+            self.clock.now += 4
+            await self.click(self.button("Повторить"))
+            exchange.assert_awaited_once()
+            self.button("Создать PDF")
 
     async def test_limit_offers_explicit_retry_without_downloading_again(self):
         raw = image()

@@ -1,6 +1,6 @@
 """Синтетический интеграционный сценарий для одноразовой Ubuntu VM."""
 import asyncio
-from base64 import b64decode
+from base64 import b64decode, b64encode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 import json
@@ -12,7 +12,8 @@ import socket
 import sqlite3
 import struct
 import sys
-from time import sleep
+from time import perf_counter, sleep
+from urllib.request import urlopen
 
 ROOT = Path("/opt/tg-number-cleaner")
 CONFIG = Path("/etc/tg-number-cleaner")
@@ -56,8 +57,11 @@ def run_bot():
     from aiogram.client.session.aiohttp import AiohttpSession
     from aiogram.client.telegram import TelegramAPIServer
 
-    if (LAB / "fail-candidate").exists() and (ROOT / "VERSION").read_text().strip() == "3.2.2":
+    version = (ROOT / "VERSION").read_text().strip()
+    if (LAB / "fail-candidate").exists() and version == "3.2.3":
         raise SystemExit("CI_SYNTHETIC_START_FAILURE")
+    if (LAB / "fail-recovery").exists() and version == "3.2.2":
+        raise SystemExit("CI_SYNTHETIC_RECOVERY_FAILURE")
     init = Bot.__init__
 
     def local_session(self, token, **options):
@@ -139,6 +143,42 @@ async def workers():
             assert "SAMPLE 071" in found, repr(found)  # Только синтетические данные.
         await asyncio.sleep(.5)
     print("INSTALLED_BOTH_WORKERS_PDF_AND_OCR_OK")
+
+    def sort_document():
+        numbers = [f"{value:05}" for value in range(1499, -1, -1)]
+        payload = json.dumps({"items": [{"kind": "text", "opts": {},
+                              "data": b64encode("\n".join(numbers).encode()).decode()}],
+                              "mode": "asc", "limit": len(numbers), "expected": None}).encode()
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.settimeout(12)
+            conn.connect("/run/cugam-document.sock")
+            conn.sendall(b"D" + struct.pack(">I", len(payload)) + payload)
+            with conn.makefile("rb") as reader:
+                size = struct.unpack(">I", reader.read(4))[0]
+                response = json.loads(reader.read(size))
+        values = response["outputs"][0]["data"][0]
+        assert values == list(reversed(numbers))
+
+    def poll_api():
+        samples = []
+        for _ in range(24):
+            start = perf_counter()
+            with urlopen("http://localhost:8765/api/v1/health", timeout=3) as response:
+                assert response.read() == b'{"status":"ok"}'
+            samples.append((perf_counter() - start) * 1000)
+            sleep(.025)
+        return sorted(samples)[22]
+
+    started = perf_counter()
+    _, outcome, p95 = await asyncio.gather(
+        asyncio.to_thread(sort_document),
+        exchange({"op":"ocr_txt", "options":{"lang":"rus+eng"}}, [png.getvalue()], 38),
+        asyncio.to_thread(poll_api),
+    )
+    assert outcome.get("format") == "txt" and b"SAMPLE 071" in b64decode(outcome["content"])
+    await asyncio.sleep(.5)
+    assert "capabilities" in await exchange({"op": "capabilities"}, [], 8)
+    print(f"CONCURRENT_WORKERS_OK wall_seconds={perf_counter() - started:.3f} http_health_p95_ms={p95:.2f} requests=24")
 
 
 if __name__ == "__main__":

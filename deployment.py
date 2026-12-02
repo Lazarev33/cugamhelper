@@ -111,8 +111,10 @@ def download_asset(name, target, limit):
     # stdout получает root в приватный временный каталог; загрузчик не может заменить файл.
     args = ["/usr/sbin/runuser", "-u", "cugambuild", "--", "/usr/bin/curl", "-q", "--fail", "--silent",
             "--show-error", "--proto", "=https", "--proto-redir", "=https", "--location", "--max-redirs", "3",
-            "--max-time", "45", "--max-filesize", str(limit), CHANNEL + name]
-    with subprocess.Popen(args, stdout=subprocess.PIPE, env=CLEAN_ENV) as transfer, target.open("xb") as output:
+            "--max-time", "45", "--max-filesize", str(limit), "--write-out", "%{stderr}%{http_code}",
+            CHANNEL + name]
+    with tempfile.TemporaryFile() as status, subprocess.Popen(
+            args, stdout=subprocess.PIPE, stderr=status, env=CLEAN_ENV) as transfer, target.open("xb") as output:
         try:
             used = 0
             while chunk := transfer.stdout.read(65536):
@@ -121,6 +123,11 @@ def download_asset(name, target, limit):
                     raise DeploymentError("Загруженный файл превышает лимит.")
                 output.write(chunk)
             if transfer.wait(timeout=5) != 0:
+                if status.seek(0, 2) >= 3:
+                    status.seek(-3, 2)
+                    if status.read(3) == b"404":
+                        raise DeploymentError(f"GitHub вернул HTTP 404 для {name}. "
+                                              "Проверь публикацию подписанных файлов в Latest Release.")
                 raise DeploymentError("Не удалось загрузить релиз по HTTPS.")
         finally:
             if transfer.poll() is None:
@@ -266,6 +273,34 @@ def start_api_and_check():
             return
         time.sleep(0.25)
     raise DeploymentError("API не подтвердил запуск по loopback.")
+
+
+WORKER_SOCKETS = {
+    "Worker складских операций": Path("/run/cugam-document.sock"),
+    "Worker Document Center": Path("/run/cugam-convert.sock"),
+}
+
+
+def worker_listener(path, table=Path("/proc/net/unix")):
+    """Проверить слушающий сокет systemd без запуска конвертации."""
+    if not path.is_socket():
+        return False
+    with table.open() as rows:
+        next(rows, None)
+        for row in rows:
+            fields = row.split(maxsplit=7)
+            if len(fields) == 8 and fields[-1].rstrip("\n") == str(path):
+                if fields[4] == "0001" and int(fields[3], 16) & 0x10000:
+                    return True
+    return False
+
+
+def worker_readiness():
+    for label, path in WORKER_SOCKETS.items():
+        try:
+            yield label, "Сокет слушает" if worker_listener(path) else "Сокет недоступен"
+        except (OSError, ValueError):
+            yield label, "Проверка недоступна"
 
 
 def check_worker():
@@ -415,14 +450,23 @@ def activate(candidate: Path, *, start_service: bool, install: bool) -> None:
                 write_unit(old_api, path=API_UNIT)
             for path, (previous_content, _) in worker.items():
                 write_unit(previous_content, path=path)
+            recovery_checks = []
             if unit_changed or api_changed or worker:
-                systemctl("daemon-reload")
-            for name in worker_stopped:
-                systemctl("start", name)
+                recovery_checks.append(("systemd", lambda: systemctl("daemon-reload")))
+            recovery_checks.extend((name, lambda name=name: systemctl("start", name)) for name in sorted(worker_stopped))
             if was_active:
-                start_and_check()
+                recovery_checks.append((SERVICE, start_and_check))
             if api_stopped and api_was_active:
-                start_api_and_check()
+                recovery_checks.append((API_SERVICE, start_api_and_check))
+            failures = []
+            for name, recover in recovery_checks:
+                try:
+                    recover()
+                except (OSError, subprocess.SubprocessError, DeploymentError, ValueError):
+                    failures.append(name)
+            if failures:
+                raise DeploymentError("Файлы прежней установки восстановлены. Не подтверждён запуск "
+                                      + ", ".join(failures) + ". Проверь sudo numberbot diagnose.") from None
             if old_target is not None or APP_DIR.exists():
                 raise DeploymentError("Восстановлена предыдущая установка. Проверь журнал службы.") from None
             raise DeploymentError("Установка не завершена. Проверь журнал службы.") from None

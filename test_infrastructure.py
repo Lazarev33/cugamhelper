@@ -1,5 +1,6 @@
 """Интеграция HTTP, постоянных разрешений и контролируемого транспорта Telegram."""
 
+import asyncio
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -172,6 +173,64 @@ class ApiTest(Fixture, TestCase):
         for _ in range(12):
             self.assertEqual(self.post("/auth/link/start", {}).status_code, 422)
         self.assertEqual(self.post("/auth/link/start", {}).status_code, 429)
+
+    def test_nsu_explicit_empty_pass_reports_missing_and_sends_two_messages(self):
+        auth, _ = self.auth()
+        payload = result(first=["001", "001"], second=[], matched=0, missing_count=2)
+        for invalid in ({k: v for k, v in payload.items() if k != "second"},
+                        {**payload, "report": {**payload["report"], "matched": 1}}):
+            self.assertEqual(self.post("/telegram/exports", invalid, auth).status_code, 422)
+        self.assertEqual(self.post("/telegram/exports", payload, auth).status_code, 202)
+        for _ in range(40):
+            reply = self.client.get(PREFIX + "/telegram/exports/" + payload["request_id"], headers=auth)
+            if reply.json()["status"] == "delivered":
+                break
+            time.sleep(0.02)
+        self.assertEqual(reply.json()["confirmed_parts"], 2)
+        self.assertIn("Второй проход завершён: 0 записей.", self.sent[0])
+        self.assertIn("Недостающих экземпляров: 2", self.sent[0])
+        self.assertEqual(self.sent[1:], ["001\n001"])
+
+    def test_export_status_lost_on_application_restart_does_not_redeliver(self):
+        auth, _ = self.auth()
+        for confirmed in (0, 1, 2):
+            with self.subTest(confirmed=confirmed):
+                sent = []
+
+                async def send(_sid, text):
+                    if len(sent) == confirmed:
+                        await asyncio.Future()  # Остановить API до подтверждения очередной части.
+                    sent.append(text)
+                    return "delivered"
+
+                payload = result()
+                url = PREFIX + "/telegram/exports/" + payload["request_id"]
+                expected = "delivered" if confirmed == 2 else "sending"
+                with TestClient(create_app(self.service, transport=send), base_url=ORIGIN) as worker:
+                    self.now += 10
+                    self.assertEqual(worker.post(PREFIX + "/telegram/exports", json=payload, headers=auth).status_code, 202)
+                    for _ in range(40):
+                        reply = worker.get(url, headers=auth).json()
+                        if (reply["status"], reply["confirmed_parts"]) == (expected, confirmed):
+                            break
+                        time.sleep(0.02)
+                    self.assertEqual((reply["status"], reply["confirmed_parts"]), (expected, confirmed))
+                with TestClient(create_app(self.service, transport=send), base_url=ORIGIN) as restarted:
+                    reply = restarted.get(url, headers=auth)
+                    self.assertEqual(reply.status_code, 404)
+                    self.assertEqual(reply.json(), {"code": "export_not_found"})
+                    self.assertEqual(len(sent), confirmed)
+
+    def test_private_diagnostics_report_both_workers_independently(self):
+        code = self.service.recovery_issue()
+        self.client.post("/web/recovery", headers=AUTH, data={"code": code}, follow_redirects=False)
+        with patch("deployment.worker_listener", side_effect=[True, False]):
+            page = self.client.get("/diagnostics", params={"check": "sqlite"})
+        self.assertEqual(page.status_code, 200)
+        for label in ("HTTP API", "Проверка пройдена", "Telegram-бот",
+                      "Worker складских операций", "Сокет слушает", "Worker Document Center", "Сокет недоступен"):
+            self.assertIn(label, page.text)
+        self.assertEqual(self.client.get(PREFIX + "/health").json(), {"status": "ok"})
 
     def test_web_recovery_csrf_and_live_updates(self):
         self.assertEqual(self.client.get("/features", follow_redirects=False).status_code, 303)

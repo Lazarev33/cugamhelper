@@ -1,6 +1,6 @@
 """Движки изображений, PDF и локального OCR."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from io import BytesIO
 import logging
 from pathlib import Path
@@ -12,12 +12,13 @@ from docx import Document
 from docx.shared import Inches
 from PIL import Image, ImageOps
 from pypdf import PdfWriter
+from reportlab import rl_config
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
-from document_validation import MIB, image, pdf_reader, require, DocumentError
+from document_validation import MIB, PIL_FORMATS, image, pdf_reader, require, DocumentError
 
 FONT = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
 SIZES = {"a4": (595.28, 841.89), "a5": (419.53, 595.28), "letter": (612, 792)}
@@ -88,8 +89,9 @@ def photo_frames(files, limits):
 def encode_image(frame, fmt, limits, quality="balanced"):
     with Buffer(limits.output_mib * MIB) as target:
         options = ({"quality": QUALITY[quality], "optimize": True} if fmt == "jpg" else
-                   {"lossless": quality == "max", "quality": QUALITY[quality]} if fmt == "webp" else {"optimize": True})
-        frame.save(target, {"jpg": "JPEG", "webp": "WEBP", "png": "PNG"}[fmt], **options)
+                   {"lossless": quality == "max", "quality": QUALITY[quality]} if fmt == "webp" else
+                   {"compression": "tiff_deflate"} if fmt == "tiff" else {"optimize": True} if fmt == "png" else {})
+        frame.save(target, {"jpg": "JPEG", "webp": "WEBP", "png": "PNG", "bmp": "BMP", "tiff": "TIFF"}[fmt], **options)
         return target.getvalue()
 
 
@@ -122,11 +124,22 @@ def pdf_image(frame, limits, quality):
             ImageReader(BytesIO(encode_image(frame, "jpg", limits, quality))))
 
 
+@contextmanager
+def binary_pdf_streams():
+    # В изолированном процессе один запрос. Не меняем настройки остальных операций.
+    previous = rl_config.useA85
+    rl_config.useA85 = False
+    try:
+        yield
+    finally:
+        rl_config.useA85 = previous
+
+
 def images_pdf(frames, opts, limits, *, photos=False):
     quality = opts.get("quality", "balanced" if photos else "max")
     prepared = (pdf_photo_frames(frames, limits, quality) if photos else
                 ((pdf_image(frame, limits, quality), frame.size, 1) for frame in frames))
-    with Buffer(limits.output_mib * MIB) as target:
+    with binary_pdf_streams(), Buffer(limits.output_mib * MIB) as target:
         doc = Canvas(target, invariant=True, pageCompression=1)
         count = 0
         for encoded, pixels, orientation in prepared:
@@ -268,11 +281,17 @@ def zip_files(entries, limits):
 def image_transform(raw, operation, opts, limits):
     fmt = {"image_jpg": "jpg", "image_png": "png", "image_webp": "webp"}.get(operation, "jpg")
     with image(raw, limits) as source:
-        if operation == "image_compress" and source.format in {"PNG", "WEBP"}:
+        if operation == "image_resize":
+            fmt = "jpg" if source.format == "JPEG" else PIL_FORMATS[source.format]
+        elif operation == "image_compress" and source.format in {"PNG", "WEBP"}:
             fmt = PIL_FORMATS[source.format]
         with ImageOps.exif_transpose(source) as frame:
             if operation == "image_resize":
                 require("width" in opts and "height" in opts, "Укажи предельный размер изображения.")
+                if frame.mode == "P" and "transparency" in frame.info:
+                    with frame.convert("RGBA") as rgba:
+                        rgba.thumbnail((opts["width"], opts["height"]), Image.Resampling.LANCZOS)
+                        return fmt, encode_image(rgba, fmt, limits, opts.get("quality", "balanced"))
                 frame.thumbnail((opts["width"], opts["height"]), Image.Resampling.LANCZOS)
             if fmt == "jpg" and frame.mode != "RGB":
                 if frame.mode in {"RGBA", "LA"} or "transparency" in frame.info:
@@ -286,6 +305,3 @@ def image_transform(raw, operation, opts, limits):
                 with frame.convert("RGB") as converted:
                     return fmt, encode_image(converted, fmt, limits, opts.get("quality", "balanced"))
             return fmt, encode_image(frame, fmt, limits, opts.get("quality", "balanced"))
-
-
-from document_validation import PIL_FORMATS

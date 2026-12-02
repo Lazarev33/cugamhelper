@@ -15,7 +15,8 @@ from document_media import (JOBS, OutputLimit, images_pdf, word_images, word_tex
                             rendered, selected, zip_files, photo_frames, encode_image, image_transform)
 from document_office import capabilities, excel_export, csv_xlsx, word_export, office_temp_pdf, ocr_frames
 from document_spec import OPERATIONS, IMAGE_KINDS, limits_from, MAX_RESPONSE
-from document_validation import MIB, detect, pdf_reader, decode_text, require, DocumentError
+from document_validation import (MIB, detect, pdf_reader, pdf_has_annotations, PDF_FLATTEN,
+                                 decode_text, require, DocumentError)
 
 
 SAFE_DEFAULT = "Файл повреждён, содержит неподдерживаемые данные или превысил лимит."
@@ -58,6 +59,7 @@ def permits(operation, kind, caps):
 def pdf_operation(raws, operation, opts, limits, deadline):
     raw = raws[0]
     readers = [pdf_reader(value, limits) for value in raws]
+    require(not any(pdf_has_annotations(item) for item in readers), PDF_FLATTEN)
     reader = readers[0]
     count = len(reader.pages)
     indices = selected(opts.get("pages"), count)
@@ -72,7 +74,8 @@ def pdf_operation(raws, operation, opts, limits, deadline):
                 else ("txt", extracted.encode(), len(indices)))
     if operation.startswith("ocr_"):
         require(len(indices) <= limits.ocr_pages, "Сократи диапазон страниц для OCR.")
-        return ocr_result(rendered(raw, indices, limits), operation, opts, limits, deadline, len(indices))
+        return ocr_result(rendered(raw, indices, limits), operation, opts, limits, deadline, len(indices),
+                          page_numbers=[i + 1 for i in indices])
     if operation in {"pdf_png", "pdf_jpg"}:
         return export_pages(raw, indices, operation.removeprefix("pdf_"), opts, limits)
     if operation == "pdf_split":
@@ -118,8 +121,8 @@ def export_pages(raw, indices, fmt, opts, limits):
     return "zip", zip_files(entries, limits), len(indices)
 
 
-def ocr_result(frames, operation, opts, limits, deadline, count):
-    found = ocr_frames(frames, operation, opts, limits, deadline)
+def ocr_result(frames, operation, opts, limits, deadline, count, *, page_numbers=None):
+    found = ocr_frames(frames, operation, opts, limits, deadline, page_numbers)
     if operation == "ocr_pdf":
         return "pdf", found, count
     if operation == "ocr_word":
@@ -178,7 +181,11 @@ def execute(request, raws):
                 "Входные файлы превышают общий лимит.")
         identified = [detect(value, limits, hint) for value, hint in zip(raws, hints)]
         if opcode == "inspect":
-            return {"files": [{"kind": kind, "pages": pages} for kind, pages in identified], "capabilities": caps}
+            files = [{"kind": kind, "pages": pages} for kind, pages in identified]
+            for item, raw in zip(files, raws):
+                if item["kind"] == "pdf" and pdf_has_annotations(pdf_reader(raw, limits)):
+                    item["restriction"] = PDF_FLATTEN
+            return {"files": files, "capabilities": caps}
         kinds = [kind for kind, _ in identified]
         require(opcode in OPERATIONS and all(permits(opcode, kind, caps) for kind in kinds)
                 and (len(raws) == 1 or OPERATIONS[opcode].multiple), "Операция недоступна для этого формата.")

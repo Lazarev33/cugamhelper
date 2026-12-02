@@ -169,7 +169,8 @@ class NsuExport(Model):
     mode: Literal["pairs", "two_passes"]
     report: NsuReport
     first: Lines
-    second: Lines = Field(default_factory=list)
+    second: Lines = Field(default_factory=list, description="В режиме two_passes поле обязательно. "
+                          "Пустой массив подтверждает фактический проход без записей.")
 
     @field_validator("first", "second")
     @classmethod
@@ -178,7 +179,11 @@ class NsuExport(Model):
 
     def messages(self):
         report = self.report
-        if (not self.first or (self.mode == "two_passes") != bool(self.second)
+        empty_pass = self.mode == "two_passes" and not self.second
+        invalid_pass = ("second" not in self.model_fields_set if self.mode == "two_passes" else bool(self.second))
+        if (not self.first or invalid_pass
+                or (empty_pass and (report.matched or report.extra_count or report.expected != len(self.first)
+                                    or report.missing_count != len(self.first)))
                 or report.matched > report.expected or len(report.missing) > report.missing_count
                 or len(report.extra) > report.extra_count or sum(map(len, (self.first, self.second,
                                                                         report.missing, report.extra))) > 4000):
@@ -190,6 +195,8 @@ class NsuExport(Model):
             f"Недостающих экземпляров: {report.missing_count}", f"Лишних экземпляров: {report.extra_count}",
             "Статус: совпадает" if matches else "Статус: обнаружены расхождения",
         ]
+        if empty_pass:
+            summary.append("Второй проход завершён: 0 записей.")
         if report.missing:
             summary.extend(("Недостающие значения:", *report.missing))
         if report.extra:
@@ -506,7 +513,9 @@ def create_app(service=None, *, config=None, transport=None):
         exports.finish(record, "cancelled")
         return Delivery.model_validate(record.view(request_id))
 
-    @app.get(API + "/telegram/exports/{request_id}")
+    @app.get(API + "/telegram/exports/{request_id}",
+             description="Если принятый или ответ на отправку которого был потерян экспорт "
+                         "возвращает 404, доставка неизвестна. Проверьте Telegram, автоматический повтор запрещён.")
     async def delivery(request_id: RequestKey, identity=Depends(mobile)) -> Delivery:
         return Delivery.model_validate(exports.get(identity, request_id).view(request_id))
 

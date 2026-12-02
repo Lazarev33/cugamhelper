@@ -2,6 +2,7 @@
 
 import asyncio
 from base64 import b64decode
+from collections import OrderedDict
 from dataclasses import asdict
 from io import BytesIO
 from pathlib import PurePath
@@ -21,7 +22,9 @@ from document_spec import OPERATIONS, load_limits
 from protection import send_permission
 
 MIB = 1024**2
-FORMATS = {"pdf","docx","txt","xlsx","csv","zip","png","jpg","webp"}
+FORMATS = {"pdf","docx","txt","xlsx","csv","zip","png","jpg","webp","bmp","tiff"}
+DOCUMENT_QUEUE_TIMEOUT = 24
+ALBUM_QUIET_SECONDS = 0.65
 MODE_NAMES = {"max":"максимальное качество", "balanced":"баланс", "small":"минимальный размер"}
 PRESETS = {
     "paper": {"original":"Исходная страница", "a4":"A4", "a5":"A5", "letter":"Letter"},
@@ -117,6 +120,16 @@ def register(dp):
     slot = asyncio.Semaphore(1)
     cached_retry = None
     cache_timer = None
+    cancelled_albums = OrderedDict()
+
+    def discard_old_albums():
+        while cancelled_albums and (next(iter(cancelled_albums.values())) <= monotonic()
+                                    or len(cancelled_albums) > 256):
+            cancelled_albums.popitem(last=False)
+
+    def cancelled_album(uid, album):
+        discard_old_albums()
+        return album and (uid, album) in cancelled_albums
 
     def discard_retry(nonce=None):
         nonlocal cached_retry, cache_timer
@@ -164,6 +177,8 @@ def register(dp):
 
     async def open_session(message, state, guard, files=(), direct=False):
         data = {"nonce": token_hex(6), "at": monotonic(), "files": list(files)}
+        if files and files[0].get("album"):
+            data["album_until"] = monotonic() + ALBUM_QUIET_SECONDS
         await state.set_state(DocumentFlow.collect)
         await state.set_data(data)
         if direct:
@@ -193,19 +208,27 @@ def register(dp):
         if not guard.features.documents:
             raise SkipHandler
         uid = message.from_user.id
+        if cancelled_album(uid, message.media_group_id):
+            return
         if not guard.busy(uid):
             guard.service(uid, lambda: open_session(message, state, guard, [source(message)], direct=True))
 
     @dp.message(StateFilter(DocumentFlow.collect, DocumentFlow.options), F.photo | F.document)
     async def add_file(message, state, guard):
         uid = message.from_user.id
-        if guard.heavy.ticket(uid) or not guard.features.documents:
+        if cancelled_album(uid, message.media_group_id) or not guard.features.documents:
             return
         data = await state.get_data()
         if not data.get("nonce"):
             return
+        if guard.heavy.ticket(uid):
+            if message.media_group_id and data["files"] and data["files"][-1].get("album") == message.media_group_id:
+                guard.service(uid, lambda: message.answer(
+                    "Часть альбома пришла после начала обработки. Проверь список страниц перед использованием результата."),
+                    essential=True)
+            return
         try:
-                limits = load_limits()
+            limits = load_limits()
         except (ValueError, OSError):
             guard.service(uid, lambda: message.answer("Настройки обработки файлов недоступны."))
             return
@@ -223,12 +246,13 @@ def register(dp):
         # Для частей одного альбома предыдущая кнопка проверки должна сохранять актуальность.
         if message.media_group_id and data["files"] and data["files"][-1].get("album") == message.media_group_id:
             new["nonce"] = data["nonce"]
+        if message.media_group_id:
+            new["album_until"] = monotonic() + ALBUM_QUIET_SECONDS
         await state.set_state(DocumentFlow.collect)
         await state.set_data(new)
-        if not message.media_group_id or not data["files"] or data["files"][-1].get("album") != message.media_group_id:
-            guard.service(uid, lambda: message.answer(
-                f"Файлов в подборке: {len(files)}. Добавь ещё или выбери действие.",
-                reply_markup=menu(new, guard)))
+        guard.service(uid, lambda: message.answer(
+            f"Файлов в подборке: {len(files)}. Добавь ещё или выбери действие.",
+            reply_markup=menu(new, guard)))
 
     @dp.message(StateFilter(DocumentFlow.collect, DocumentFlow.options), F.text & ~F.text.startswith("/"))
     async def update(message, state, guard):
@@ -328,6 +352,12 @@ def register(dp):
         command = parts[2]
         if command == "cancel":
             discard_retry(parts[1])
+            for item in data["files"]:
+                if item.get("album"):
+                    key = (uid, item["album"])
+                    cancelled_albums[key] = monotonic() + 60
+                    cancelled_albums.move_to_end(key)
+            discard_old_albums()
             await guard.cancel_operation(uid, state)
             await query.answer("Операция отменена.")
             return
@@ -337,7 +367,7 @@ def register(dp):
 
         if command == "retry_small" and data.get("retry_photo_pdf") and data.get("operation") == "photo_pdf":
             data = {**data, "opts": {**data.get("opts", {}), "quality": "small"}}
-            await start_job(query, state, guard, repo, data, "run")
+            await start_job(query, state, guard, repo, data, "retry_small")
             return
         if command in {"inspect", "run"}:
             await start_job(query, state, guard, repo, data, command)
@@ -382,6 +412,9 @@ def register(dp):
         if not data.get("files"):
             await query.answer("Добавь файл.")
             return
+        if data.get("album_until", 0) > monotonic():
+            await query.answer("Получаю альбом. Подожди, пока в подборке появятся все страницы.", show_alert=True)
+            return
         op = "inspect" if command == "inspect" else data.get("operation")
         if op != "inspect" and (
                 not data.get("kinds") or op not in dict(choices(guard.features, data["kinds"], data["caps"]))):
@@ -406,6 +439,18 @@ def register(dp):
             if (not repo.allowed(uid) or not permitted(guard.features) or
                     (await state.get_data()).get("nonce") != nonce):
                 raise asyncio.CancelledError
+
+        def expired():
+            queued = guard.feature_jobs.get(uid)
+            if queued and not guard.heavy.ticket(uid):
+                guard.feature_jobs.pop(uid, None)
+            guard.service(uid, notify_expired, essential=True)
+
+        async def notify_expired():
+            await check()
+            label = "Повторить с меньшим размером" if command == "retry_small" else "Повторить"
+            await message.answer("Файл не начал обрабатываться до истечения срока ожидания. Можно повторить.",
+                                 reply_markup=keyboard(button(data, label, command), button(data, "Отмена", "cancel")))
 
         async def transfer(limits):
             await check()
@@ -443,6 +488,11 @@ def register(dp):
                 if "error" in reply:
                     raise ValueError(reply["error"])
                 if op == "inspect":
+                    restriction = next((item["restriction"] for item in reply["files"] if item.get("restriction")), None)
+                    if restriction:
+                        await message.answer(restriction, reply_markup=menu(data, guard))
+                        alive = True
+                        return
                     data["kinds"] = [item["kind"] for item in reply["files"]]
                     data["caps"] = reply["capabilities"]
                     await state.set_state(DocumentFlow.options)
@@ -489,7 +539,8 @@ def register(dp):
                     discard_retry(nonce)
                     await state.clear()
 
-        if guard.submit_feature(uid, run, permitted, long=True, expires=asyncio.get_running_loop().time() + 24):
+        if guard.submit_feature(uid, run, permitted, long=True, expires=asyncio.get_running_loop().time() + DOCUMENT_QUEUE_TIMEOUT,
+                                on_expire=expired):
             guard.limit(current, "heavy", 1 if op == "inspect" else guard.settings.clean_cooldown)
             await query.answer("Проверяю формат." if op == "inspect" else "Обработка поставлена в очередь.")
         else:

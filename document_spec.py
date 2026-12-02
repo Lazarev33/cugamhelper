@@ -94,7 +94,9 @@ OPERATIONS = {
                             notice="Без исходных шрифтов разметка может отличаться."),
     "slides_png": operation("Экспортировать слайды PNG", "office_pdf", {"pptx", "odp"}, "office",
                             notice="В PNG остаются статические слайды."),
-    "office_text": operation("Извлечь текст TXT", "text", {"docx", "xlsx"}, notice=TEXT_NOTICE),
+    "office_text": operation("Извлечь текст TXT", "text", {"docx", "xlsx"}, notice=TEXT_NOTICE +
+                             " В Word извлекаются абзацы, таблицы и колонтитулы; текст в рисунках и полях не гарантируется."
+                             " В Excel включаются и скрытые листы, если выбран экспорт всей книги."),
     "excel_csv": operation("Экспортировать в CSV", "text", {"xlsx"}, notice=TEXT_NOTICE),
     "csv_excel": operation("Создать Excel", "text", {"csv", "txt"}),
     "pdf_text": operation("Извлечь текст TXT", "text", PDF, notice=TEXT_NOTICE),
@@ -112,7 +114,8 @@ OPERATIONS = {
     "image_jpg": operation("Преобразовать в JPG", "images", IMAGE_KINDS),
     "image_png": operation("Преобразовать в PNG", "images", IMAGE_KINDS),
     "image_webp": operation("Преобразовать в WebP", "images", IMAGE_KINDS),
-    "image_resize": operation("Изменить размер изображения", "images", IMAGE_KINDS),
+    "image_resize": operation("Изменить размер изображения", "images", IMAGE_KINDS,
+                              notice="Формат сохраняется. Прозрачность PNG и WebP сохраняется."),
     "image_compress": operation("Сжать изображение", "images", IMAGE_KINDS),
     "ocr_txt": operation("Распознать текст в TXT", "ocr", IMAGE_KINDS | PDF, "ocr", notice=OCR_NOTICE),
     "ocr_word": operation("Распознать текст в Word", "ocr", IMAGE_KINDS | PDF, "ocr", notice=OCR_NOTICE),

@@ -61,6 +61,35 @@ def workbook_with_drawing(book, *, absolute=False, children="", resource=None, p
 
 
 class ProcessingTests(unittest.TestCase):
+    def test_alignment_print_ranges_and_row_properties_reopen_and_repeat(self):
+        book = Workbook()
+        sheet = book.active
+        for row in (("A","B","Bin"),("001","A ","1"),("001","001","2"),("A ","X","3")):
+            sheet.append(row)
+        sheet.print_area = "A1:C6"
+        sheet.print_title_rows = "1:1"
+        sheet.row_dimensions[2].hidden = True
+        sheet.row_dimensions[3].height = 28
+        sheet.auto_filter.ref = "A1:C4"
+        other = book.create_sheet("Отдельный")
+        other["A1"] = "Исходный"
+        other.print_area = "A1:B5"
+        raw = saved(book)
+        for _ in range(2):
+            result = process({"mode":"align","limit":30,"items":[item("xlsx", raw, sheet=1, a="A", b="B", link="C", header=1)]})
+            raw = b64decode(result["outputs"][0]["data"])
+            result_book = load_workbook(BytesIO(raw))
+            view = result_book.active
+            self.assertEqual(view.print_area, "'Sheet'!$A$1:$C$13")
+            self.assertEqual(view.print_title_rows, "$1:$9")
+            self.assertEqual(view.auto_filter.ref, "A9:C13")
+            self.assertFalse(view.row_dimensions[2].hidden)
+            self.assertTrue(view.row_dimensions[10].hidden)
+            self.assertEqual(view.row_dimensions[11].height, 28)
+            self.assertEqual(list(view.values)[9:], [("001","001","2"),("001",None,None),("A ","A ","1"),(None,"X","3")])
+            self.assertEqual(result_book["Отдельный"]["A1"].value, "Исходный")
+            self.assertEqual(result_book["Отдельный"].print_area, "'Отдельный'!$A$1:$B$5")
+
     def test_empty_drawing_preserves_identifiers_in_sort_and_reconciliation(self):
         book = Workbook()
         values = ["002", " A ", "002", " A", "A ", "0001"]
