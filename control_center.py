@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlencode
 from hmac import compare_digest
 from shutil import disk_usage
 import re
+import sqlite3
 import subprocess
 
 from fastapi import Request
@@ -25,6 +26,7 @@ from admin_guard import consume, fingerprint
 from retention import sweep
 from catalog import CatalogError
 from features import GROUPS
+from document_spec import DOC_KEYS
 from infrastructure import CLIENT_FEATURES, TELEGRAM_OVERRIDES, InfraError, digest
 from infra_features import revision, write_common
 from features import LABELS
@@ -398,7 +400,9 @@ def install(app, service, features, config):
         common = features.current().options()
         client = service.policy(repo)
         def switches(values, labels, mode):
-            rows = "".join(f'<label class="switch"><span>{e(label)}</span><input name="{key}" type="checkbox"'
+            first_document = next((key for key, _ in labels if key in DOC_KEYS), None)
+            rows = "".join(("<h3>Document Center</h3>" if key == first_document else "") +
+                           f'<label class="switch"><span>{e(label)}</span><input name="{key}" type="checkbox"'
                            f'{" checked" if values[key] else ""} {"disabled" if actor.uid != repo.owner else ""}></label>'
                            for key, label in labels)
             if actor.uid != repo.owner:
@@ -507,9 +511,14 @@ def install(app, service, features, config):
                        table(("Показатель", "Значение"), [(e(k), e(v)) for k, v in aggregate.items()])) + card("Anti-Abuse", table(("Параметр", "Значение", "Диапазон"), rows) +
                                      "<p>Ограничения меняются в панели VPS.</p>")
         if path == "/diagnostics":
+            from deployment import worker_readiness
             status = repo.db.execute("PRAGMA quick_check(1)").fetchone()[0] if params.get("check") == "sqlite" else None
-            return PAGES[path], card("Локальная проверка", "<p>API отвечает. " +
-                                     ("SQLite: " + e(status) if status else "Проверка SQLite не запускалась.") + "</p>" +
+            components = [("HTTP API", "Отвечает"),
+                          ("SQLite", ("Проверка пройдена" if status == "ok" else "Ошибка проверки") if status
+                           else "Доступна. Проверка целостности не запускалась"),
+                          ("Telegram-бот", service_info()[0]), *worker_readiness()]
+            return PAGES[path], card("Компоненты", table(("Компонент", "Состояние"),
+                                     [(e(label), e(state)) for label, state in components]) +
                                      link(url(path, check="sqlite"), "Проверить SQLite") +
                                      "<p>" + e(last_check.get("label", "Telegram API: проверка не запускалась.")) + "</p>" +
                                      form("/web/telegram-check", hidden("check", "telegram"), "Проверить Telegram API", csrf=actor.csrf) +
@@ -531,6 +540,11 @@ def install(app, service, features, config):
             if error.status in {401, 403}:
                 return redirect("/login")
             return HTMLResponse("<h1>Запись недоступна</h1>", status_code=error.status)
+        except sqlite3.Error:
+            if path == "/diagnostics":
+                return HTMLResponse("<h1>Диагностика недоступна</h1><p>HTTP API отвечает. SQLite недоступна.</p>",
+                                    status_code=503)
+            raise
         except ValueError:
             return redirect(path, "form_error")
 

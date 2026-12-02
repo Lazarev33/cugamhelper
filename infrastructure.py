@@ -10,6 +10,7 @@ from time import time
 import json
 import sqlite3
 
+from barcodes import load_seed_values
 from catalog import Catalog, CatalogDenied
 from settings import load_settings
 from infra_features import common_features, revision
@@ -60,9 +61,10 @@ SCHEMA = (
     END""",
 )
 
-from features import LABELS
+from features import FEATURES_PATH, LABELS
+from document_spec import DOC_KEYS
 
-TELEGRAM_OVERRIDES = tuple(key for key in LABELS if not key.startswith("format_"))
+TELEGRAM_OVERRIDES = tuple(key for key in LABELS if not key.startswith("format_") and key not in DOC_KEYS)
 CLIENT_FEATURES = (
     "telegram_link", "telegram_export", "android_nsu", "android_catalog",
     "android_camera", "android_hid", "android_clean", "android_sort", "android_reconcile",
@@ -108,15 +110,18 @@ class Identity:
 
 
 class Infrastructure:
-    def __init__(self, path=DATABASE, *, settings=load_settings, clock=time):
+    def __init__(self, path=DATABASE, *, settings=load_settings, clock=time,
+                 seed=load_seed_values, feature_path=FEATURES_PATH):
         self.path = Path(path)
         self.settings = settings
         self.clock = clock
+        self.seed = seed
+        self.feature_path = feature_path
 
     @contextmanager
     def repository(self):
         settings = self.settings()
-        repo = Catalog(self.path, settings.owner_telegram_id, legacy_ids=settings.allowed_user_ids)
+        repo = Catalog(self.path, settings.owner_telegram_id, seed=self.seed, legacy_ids=settings.allowed_user_ids)
         repo.db.execute("PRAGMA foreign_keys=ON")
         repo.db.execute("PRAGMA busy_timeout=1000")
         try:
@@ -337,7 +342,7 @@ class IntegrationFeatures:
     def __init__(self, service):
         from features import FeatureStore
         self.service = service
-        self.legacy = FeatureStore()
+        self.legacy = FeatureStore(service.feature_path)
 
     def snapshot(self):
         with self.service.repository() as repo:

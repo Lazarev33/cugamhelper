@@ -6,6 +6,7 @@ import json
 import sqlite3
 
 from features import parse_features
+from document_spec import DOC_KEYS
 
 
 class FeatureConflict(ValueError):
@@ -31,7 +32,11 @@ def feature_database(path):
 
 def common_features(db, legacy):
     row = db.execute("SELECT value FROM infra_meta WHERE key='common_features'").fetchone()
-    return parse_features(json.loads(row[0])) if row else legacy()
+    current = json.loads(row[0]) if row else legacy().options()
+    extra = db.execute("SELECT value FROM infra_meta WHERE key='document_features'").fetchone()
+    if extra:
+        current.update(json.loads(extra[0]))
+    return parse_features(current)
 
 
 def write_common(db, values, previous, legacy, audit=None):
@@ -41,8 +46,11 @@ def write_common(db, values, previous, legacy, audit=None):
         old = common_features(db, legacy)
         if revision(old.options()) != previous:
             raise FeatureConflict("Настройки функций изменились. Открой раздел заново.")
-        db.execute("""INSERT INTO infra_meta VALUES ('common_features',?)
-            ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (json.dumps(draft.options()),))
+        pairs = draft.options()
+        for name, options in (("common_features", {k:v for k,v in pairs.items() if k not in DOC_KEYS}),
+                              ("document_features", {k:v for k,v in pairs.items() if k in DOC_KEYS})):
+            db.execute("""INSERT INTO infra_meta VALUES (?,?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (name, json.dumps(options)))
         if audit:
             audit()
         db.commit()

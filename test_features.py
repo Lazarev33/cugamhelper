@@ -13,6 +13,7 @@ from aiogram.methods import AnswerCallbackQuery, SendPhoto
 import cli
 import deployment
 from bot import dp
+from document_spec import DOC_DEFAULT_OFF, DOC_KEYS
 from features import ALL_DISABLED, DATA_ACTIONS, DEFAULT_FEATURES, FORMATS, LABELS, MODES, FeatureStore, Features, load_features
 from settings import Settings, load_settings
 from test_bot import TelegramCase, USER
@@ -20,8 +21,8 @@ from test_bot import TelegramCase, USER
 
 class FeatureConfigTests(unittest.TestCase):
     def test_registry_defaults_and_dependencies(self):
-        self.assertEqual(len(LABELS), 14)
-        self.assertTrue(all(DEFAULT_FEATURES.available(key) for key in LABELS))
+        self.assertEqual(len(LABELS), 14 + len(DOC_KEYS))
+        self.assertEqual({key for key in LABELS if not DEFAULT_FEATURES.available(key)}, DOC_DEFAULT_OFF)
         self.assertFalse(ALL_DISABLED.data)
         self.assertFalse(ALL_DISABLED.barcodes)
         self.assertFalse(Features(frozenset({"format_text"})).permits("clean"))
@@ -48,7 +49,8 @@ class FeatureConfigTests(unittest.TestCase):
             old = reader.current()
             desired = old.options()
             desired["data_sort"] = False
-            with (patch.object(cli, "FEATURES_PATH", path), patch.object(deployment, "LOCK_FILE", lock),
+            with (patch.multiple(cli, FEATURES_PATH=path, DB=root / "catalog.sqlite3"),
+                  patch.object(deployment, "LOCK_FILE", lock),
                   patch.object(cli.grp, "getgrnam"), patch.object(cli.os, "fchown")):
                 new = cli.save_features(desired, old)
                 self.assertEqual(path.stat().st_mode & 0o777, 0o640)
@@ -83,7 +85,7 @@ class LiveFeaturesTests(TelegramCase):
 
     def toggles(self, *disabled):
         temporary = self.path.with_suffix(".new")
-        temporary.write_text(json.dumps(dict.fromkeys(disabled, False)))
+        temporary.write_text(json.dumps(dict.fromkeys((*disabled, *DOC_KEYS), False)))
         temporary.replace(self.path)
 
     def context(self, uid=43):

@@ -34,21 +34,38 @@ def main():
                 reply.raise_for_status()
                 print(endpoint, reply.status_code)
             key = token_urlsafe(18)
-            response = client.post("telegram/exports", json={
+            payload = {
                 "request_id": key, "mode": "pairs",
                 "report": {"matched": 2, "expected": 2, "missing_count": 0, "extra_count": 0},
                 "first": ["DEMO-001", "DEMO-002", "DEMO-001", "DEMO-002"],
-            })
-            response.raise_for_status()
+            }
+            try:
+                client.post("telegram/exports", json=payload).raise_for_status()
+            except httpx.TransportError:
+                print("Ответ при отправке потерян. Проверяю статус исходного задания.")
             terminal = {"delivered", "partially_delivered", "failed", "delivery_unknown", "cancelled", "expired"}
+            confirmed = None
             for _ in range(64):
-                reply = client.get("telegram/exports/" + key)
+                try:
+                    reply = client.get("telegram/exports/" + key)
+                except httpx.TransportError:
+                    sleep(2)
+                    continue
+                if reply.status_code == 404:
+                    print("Статус доставки неизвестен. Проверьте сообщения в Telegram перед ручным повтором.")
+                    if confirmed is not None:
+                        print(f"Последнее известное число подтверждённых частей — {confirmed}.")
+                    return 1
                 reply.raise_for_status()
                 state = reply.json()
+                confirmed = state["confirmed_parts"]
                 if state["status"] in terminal:
                     print(state)
+                    if state["status"] in {"delivery_unknown", "partially_delivered"}:
+                        print("Проверьте Telegram перед ручным повтором.")
                     return state["status"] != "delivered"
                 sleep(2)
+            print("Время ожидания истекло. Проверьте Telegram перед ручным повтором.")
             return 1
         finally:
             client.post("auth/logout").raise_for_status()

@@ -77,3 +77,15 @@ docs/LICENSING_OPTIONS.md
 THIRD_PARTY_NOTICES.md
 SECURITY.md
 CHANGELOG.md
+document_spec.py
+document_validation.py
+document_media.py
+document_office.py
+document_engine.py
+document_ipc.py
+document_bot.py
+cugam-convert.socket
+cugam-convert@.service
+test_document_center.py
+docs/DOCUMENT_CENTER.md
+test-photo-nasa.b64

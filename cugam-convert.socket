@@ -1,0 +1,15 @@
+[Unit]
+Description=Cugam Helper Document Center IPC
+
+[Socket]
+ListenStream=/run/cugam-convert.sock
+SocketUser=tgnumclean
+SocketGroup=tgnumclean
+SocketMode=0600
+RemoveOnStop=true
+Accept=yes
+MaxConnections=1
+Backlog=2
+
+[Install]
+WantedBy=sockets.target

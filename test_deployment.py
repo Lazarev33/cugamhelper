@@ -3,6 +3,7 @@
 from contextlib import ExitStack, redirect_stdout
 from io import StringIO
 from pathlib import Path
+import io
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
@@ -102,3 +103,41 @@ class DeploymentTests(unittest.TestCase):
         deploy.assert_not_called()
         self.control.assert_not_called()
         self.assert_token_untouched()
+
+    def test_rollback_restart_failure_does_not_skip_api_recovery(self):
+        old = self.candidate("release-old", b"old bot")
+        new = self.candidate("release-new", b"candidate bot")
+        api_unit = self.unit.parent / deployment.API_SERVICE
+        api_unit.write_bytes(b"old api")
+        (new / deployment.API_SERVICE).write_bytes(b"candidate api")
+        self.app.symlink_to(old)
+        self.unit.write_bytes(b"old bot")
+        failure = deployment.DeploymentError("bot not ready")
+        with patch.object(deployment, "API_UNIT", api_unit), patch.object(
+                deployment.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)), patch.object(
+                deployment, "start_and_check", side_effect=[failure, failure]), patch.object(
+                deployment, "start_api_and_check") as api:
+            with self.assertRaisesRegex(deployment.DeploymentError, "Не подтверждён запуск tg-number-cleaner"):
+                deployment.activate(new, start_service=True, install=False)
+        self.assertEqual(self.app.resolve(), old)
+        self.assertEqual(api_unit.read_bytes(), b"old api")
+        self.assertEqual(api.call_count, 2)
+        self.assert_token_untouched()
+
+    def test_release_download_reports_missing_asset_and_keeps_other_errors_generic(self):
+        from secure_release import MANIFEST
+        for code, expected in ((b"404", "HTTP 404"), (b"000", "загрузить релиз по HTTPS")):
+            def transfer(args, *, stdout, stderr, env):
+                self.assertIn("%{stderr}%{http_code}", args)
+                stderr.write(b"curl failure\n" + code)
+                from unittest.mock import MagicMock
+                proc = MagicMock()
+                proc.stdout = io.BytesIO()
+                proc.wait.return_value = 22
+                proc.poll.return_value = 22
+                proc.__enter__.return_value = proc
+                return proc
+
+            with patch.object(deployment.subprocess, "Popen", side_effect=transfer):
+                with self.assertRaisesRegex(deployment.DeploymentError, expected):
+                    deployment.download_asset(MANIFEST, self.config / code.decode(), 8192)

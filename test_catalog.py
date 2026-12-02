@@ -41,6 +41,7 @@ class CatalogTests(unittest.TestCase):
         self.path = Path(tmp.name) / "catalog.sqlite3"
 
     def repo(self, **kwargs):
+        kwargs.setdefault("seed", lambda: [])
         repo = Catalog(self.path, owner=42, **kwargs)
         self.addCleanup(repo.close)
         return repo
@@ -93,7 +94,7 @@ class CatalogTests(unittest.TestCase):
         barrier = Barrier(2)
 
         def submit(uid):
-            other = Catalog(self.path, owner=42)
+            other = Catalog(self.path, owner=42, seed=lambda: [])
             try:
                 barrier.wait(3)
                 try:

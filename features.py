@@ -5,6 +5,8 @@ import json
 import logging
 from pathlib import Path
 
+from document_spec import FEATURES as DOCUMENT_FEATURES, DOC_KEYS, DOC_DEFAULT_OFF
+
 FEATURES_PATH = Path("/etc/tg-number-cleaner/features.json")
 
 GROUPS = (
@@ -28,6 +30,7 @@ GROUPS = (
         ("format_txt", "Файлы TXT"),
         ("format_text", "Текстовые сообщения"),
     )),
+    ("Document Center", DOCUMENT_FEATURES),
 )
 LABELS = {key: label for _, items in GROUPS for key, label in items}
 FORMATS = frozenset({"text", "txt", "xlsx", "docx"})
@@ -56,7 +59,7 @@ DATA_ACTIONS = (
 
 @dataclass(frozen=True)
 class Features:
-    disabled: frozenset[str] = frozenset()
+    disabled: frozenset[str] = DOC_DEFAULT_OFF
 
     def enabled(self, key):
         return key in LABELS and key not in self.disabled
@@ -71,6 +74,10 @@ class Features:
         if kinds:
             return all(kind in supported and self.input_enabled(kind) for kind in kinds)
         return any(self.input_enabled(kind) for kind in supported)
+
+    @property
+    def documents(self):
+        return any(self.enabled(key) for key in DOC_KEYS)
 
     @property
     def data(self):
@@ -98,6 +105,8 @@ class Features:
         return actions
 
     def allows_dialog(self, stage, data):
+        if (stage or "").startswith("DocumentFlow:"):
+            return self.documents
         if stage == "clean":
             return self.permits("clean", "text")
         if (stage or "").startswith("Flow:") and data.get("kind") == "scan":
@@ -121,7 +130,7 @@ def parse_features(payload):
         type(value) is not bool for value in payload.values()
     ):
         raise ValueError("В файле функций ожидаются известные переключатели со значениями true или false.")
-    return Features(frozenset(key for key, value in payload.items() if not value))
+    return Features(frozenset(key for key in LABELS if not payload.get(key, key not in DOC_DEFAULT_OFF)))
 
 
 def load_features(path=FEATURES_PATH):

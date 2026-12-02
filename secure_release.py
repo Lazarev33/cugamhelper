@@ -155,7 +155,7 @@ def verify_archive(archive, release, destination=None):
                     mode = (item.external_attr >> 16) & 0xFFFF
                     require(name == item.filename and '\\' not in name and not rel.is_absolute() and
                             name.rstrip("/") == rel.as_posix() and 1 <= len(parts) <= 4 and all(
-                                NAME.fullmatch(part) or (index == 0 and part == "cugam-document@.service") or (index == 0 and part in TOP_DOT)
+                                NAME.fullmatch(part) or (index == 0 and part in {"cugam-document@.service", "cugam-convert@.service"}) or (index == 0 and part in TOP_DOT)
                                 for index, part in enumerate(parts)) and
                             not any(part in (".", "..") for part in parts) and name.rstrip("/") not in names and
                             stat.S_IFMT(mode) in (0, stat.S_IFDIR if item.is_dir() else stat.S_IFREG) and

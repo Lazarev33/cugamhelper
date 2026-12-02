@@ -181,7 +181,8 @@ class GovernanceTests(TestCase):
         with TemporaryDirectory() as root:
             root = Path(root)
             db = root / "main.db"
-            service = Infrastructure(db, settings=lambda: Settings(owner_telegram_id=42))
+            service = Infrastructure(db, settings=lambda: Settings(owner_telegram_id=42),
+                                     seed=lambda: ["SYNTHETIC-001"], feature_path=root / "features.json")
             service.prepare()
             with service.repository() as repo:
                 repo.change_employee(42, 43, "give")
@@ -202,7 +203,7 @@ class GovernanceTests(TestCase):
             prepare_restore(db, recovered)
             with service.repository() as repo:
                 self.assertTrue(repo.allowed(43))
-            old = Catalog(recovered, owner=42)
+            old = Catalog(recovered, owner=42, seed=lambda: [])
             try:
                 self.assertTrue(old.allowed(42))
                 self.assertFalse(old.allowed(43))

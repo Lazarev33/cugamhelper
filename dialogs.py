@@ -47,7 +47,7 @@ class DialogStorage(MemoryStorage):
             return
         now = self.clock()
         deadline = now + self.ttl
-        if (record.state or "").startswith("Data:") and "at" in record.data:
+        if (record.state or "").startswith(("Data:", "DocumentFlow:")) and "at" in record.data:
             deadline = min(deadline, record.data["at"] + self.data_ttl)
         if timer := self.timers.get(key):
             timer.cancel()

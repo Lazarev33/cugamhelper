@@ -19,7 +19,7 @@ class Migration(unittest.TestCase):
                 db.execute("INSERT INTO admins VALUES(2)")
                 db.execute("INSERT INTO barcodes(name,value) VALUES('A','A')")
                 db.execute("PRAGMA user_version=1")
-            repo=Catalog(path,1,legacy_ids=[3,3])
+            repo=Catalog(path,1,legacy_ids=[3,3],seed=lambda: [])
             self.assertTrue(repo.allowed(2))
             self.assertTrue(repo.allowed(3))
             self.assertIsNotNone(repo.by_value("A"))
@@ -27,11 +27,11 @@ class Migration(unittest.TestCase):
                 self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],1)
             repo.change_employee(2,3,"disable",1)
             repo.close()
-            repo=Catalog(path,1,legacy_ids=[3,4])
+            repo=Catalog(path,1,legacy_ids=[3,4],seed=lambda: [])
             self.assertFalse(repo.allowed(3))
             self.assertFalse(repo.allowed(4))
             def add(actor):
-                other=Catalog(path,1)
+                other=Catalog(path,1,seed=lambda: [])
                 try:
                     other.change_employee(actor,5,"give")
                     return True

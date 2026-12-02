@@ -34,14 +34,14 @@ class ExcelRecords(TestCase):
         cell.font = Font(bold=True)
         cell.fill = PatternFill("solid", fgColor="12AB34")
 
-    def check(self, cell, value, name, data_type):
+    def check(self, cell, value, name, data_type, *, fill="0012AB34"):
         self.assertEqual(cell.value, value)
         self.assertEqual(cell.data_type, data_type)
         self.assertEqual((cell.comment.text, cell.comment.author), (name, "Тест"))
         self.assertEqual((cell.hyperlink.target, cell.hyperlink.tooltip, cell.hyperlink.ref),
                          ("https://example.com/" + name, name, cell.coordinate))
         self.assertTrue(cell.font.bold)
-        self.assertEqual(cell.fill.fgColor.rgb, "0012AB34")
+        self.assertEqual(cell.fill.fgColor.rgb, fill)
 
     def process(self, book, mode, **options):
         result = process({"mode": mode, "items": [item("xlsx", saved(book), **options)], "limit": 20})
@@ -76,15 +76,15 @@ class ExcelRecords(TestCase):
             self.annotate(book.active.cell(row, 2), name)
             self.annotate(book.active.cell(row, 3), name + "-weight")
         result = self.process(book, "align", a="A", b="B", link="C")
-        self.check(result["A1"], "A", "reference-A", "s")
-        self.check(result["B1"], "A", "A", "s")
-        self.check(result["C1"], 5, "A-weight", "n")
-        self.check(result["B2"], "B", "B", "s")
-        self.assertIsNone(result["B3"].value)
-        self.assertIsNone(result["B3"].hyperlink)
-        self.assertIsNone(result["C3"].comment)
-        self.check(result["B4"], "C", "C", "s")
-        self.check(result["C4"], 6, "C-weight", "n")
+        self.check(result["A10"], "A", "reference-A", "s", fill="FFE3F3E9")
+        self.check(result["B10"], "A", "A", "s", fill="FFE3F3E9")
+        self.check(result["C10"], 5, "A-weight", "n", fill="FFE3F3E9")
+        self.check(result["B11"], "B", "B", "s", fill="FFCDEBD9")
+        self.assertIsNone(result["B12"].value)
+        self.assertIsNone(result["B12"].hyperlink)
+        self.assertIsNone(result["C12"].comment)
+        self.check(result["B13"], "C", "C", "s", fill="FFFFE2BF")
+        self.check(result["C13"], 6, "C-weight", "n", fill="FFFFE2BF")
 
     def test_sensitive_office_links_are_still_rejected(self):
         book = self.workbook([["A"]])
@@ -214,6 +214,29 @@ class StabilityTelegram(TelegramCase):
         self.assertTrue(any(getattr(m, "text", None) == "A\nB" for m in self.session.requests))
         self.assertIn("Статус последней отправки неизвестен", self.session.requests[-1].text)
         self.assertIn("частей результата: 1 из 2", self.session.requests[-1].text)
+
+    async def test_xlsx_alignment_reports_uncertain_delivery_without_resending(self):
+        original = self.session.make_request
+        attempts = []
+
+        async def transport(bot, method, timeout=None):
+            if isinstance(method, SendDocument):
+                attempts.append(method)
+                raise TelegramNetworkError(method=method, message="Тестовая сеть")
+            return await original(bot, method, timeout)
+
+        async def download(file_id, destination):
+            destination.write(b"synthetic")
+
+        response = {"report": "Сверка завершена", "outputs": [{"kind": "xlsx", "data": "QUJD"}]}
+        with (patch("warehouse_bot.worker", return_value=response),
+              patch.object(self.bot, "download", side_effect=download),
+              patch.object(self.session, "make_request", new=transport)):
+            await self.click("data:align")
+            await self.document()
+        self.assertEqual(len(attempts), 1)
+        self.assertIn("Статус последней отправки неизвестен", self.session.requests[-1].text)
+        self.assertIn("частей результата: 0 из 1", self.session.requests[-1].text)
 
     async def test_repeat_keeps_different_reference_options_without_work_content(self):
         first_opts = ["лист 2", "столбцы A B C,D", "заголовок 1", "кодировка 1251"]

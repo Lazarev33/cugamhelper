@@ -1,7 +1,7 @@
 [Unit]
 Description=Помощник 2 смены (Telegram Bot)
-Wants=network-online.target cugam-document.socket
-After=network-online.target cugam-document.socket
+Wants=network-online.target cugam-document.socket cugam-convert.socket
+After=network-online.target cugam-document.socket cugam-convert.socket
 
 [Service]
 Type=notify
