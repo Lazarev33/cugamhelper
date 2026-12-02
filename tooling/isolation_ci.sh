@@ -75,7 +75,10 @@ sudo rm /etc/systemd/system/cugam-convert@.service.d/diagnostic.conf
 sudo install -m 0644 document_ipc.py document_engine.py document_media.py document_office.py document_validation.py /opt/tg-number-cleaner/
 sudo systemctl daemon-reload
 sudo systemctl start cugam-convert.socket
-sudo -u tgnumclean "$(command -v python)" - <<'PY'
+test "$(stat -c '%U %a' /run/cugam-convert.sock)" = 'tgnumclean 600'
+# Доступ к сокету только для тестового клиента в одноразовой VM. Раннер не открывает свой checkout системным UID.
+sudo chown "$(id -u)" /run/cugam-convert.sock
+python - <<'PY'
 import asyncio
 from base64 import b64decode
 from io import BytesIO

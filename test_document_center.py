@@ -1,5 +1,6 @@
 """Регрессия Document Center на синтетических документах."""
 
+import asyncio
 from base64 import b64decode
 from io import BytesIO
 from pathlib import Path
@@ -10,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from aiogram.methods import SendDocument
+from aiogram.exceptions import TelegramNetworkError
 from docx import Document
 from openpyxl import Workbook, load_workbook
 from PIL import Image, ImageDraw, ImageFont
@@ -252,3 +254,66 @@ class DocumentTelegramTests(TelegramCase):
         self.clock.now += 4
         await self.click(self.button("Отмена"))
         self.assertIsNone(await state.get_state())
+
+    async def test_revoked_or_disabled_during_conversion(self):
+        for mode in ("revoke", "feature", "cancel"):
+            with self.subTest(mode=mode):
+                self.clock.now += 10
+                began, finish = asyncio.Event(), asyncio.Event()
+
+                async def download(_file, destination, **kwargs):
+                    destination.write(image())
+
+                async def worker(request, files, timeout):
+                    if request["op"] != "inspect":
+                        began.set()
+                        await finish.wait()
+                    return execute(request, files)
+
+                with patch.object(self.bot, "download", new=AsyncMock(side_effect=download)), patch(
+                        "document_bot.exchange", new=AsyncMock(side_effect=worker)), patch.object(
+                        self.repo, "allowed", wraps=self.repo.allowed) as allowed:
+                    store = unittest.mock.Mock()
+                    store.current.return_value = DEFAULT_FEATURES
+                    self.guard.feature_store = store
+                    await self.file()
+                    await self.click(self.button("Работа с файлами"))
+                    self.clock.now += 5
+                    await self.click(self.button("Создать PDF"))
+                    await self.click(self.button("Подтвердить"), settle=False)
+                    await asyncio.wait_for(began.wait(), 1)
+                    if mode == "revoke":
+                        allowed.return_value = False
+                    elif mode == "cancel":
+                        await self.send("/cancel", settle=False)
+                    else:
+                        store.current.return_value = Features(frozenset({"doc_create_pdf"}))
+                    finish.set()
+                    await self.settle()
+                    self.assertFalse(any(isinstance(method, SendDocument) for method in self.session.requests))
+
+    async def test_telegram_send_failure_is_not_retried(self):
+        async def download(_file, destination, **kwargs):
+            destination.write(image())
+
+        async def worker(request, files, timeout):
+            return execute(request, files)
+
+        orig_send = self.session.make_request
+        attempts = []
+
+        async def reject(bot, method, timeout=None):
+            if isinstance(method, SendDocument):
+                attempts.append(method)
+                raise TelegramNetworkError(method=method, message="synthetic failure")
+            return await orig_send(bot, method, timeout)
+
+        with patch.object(self.bot, "download", new=AsyncMock(side_effect=download)), patch(
+                "document_bot.exchange", new=AsyncMock(side_effect=worker)), patch.object(self.session, "make_request", reject):
+            await self.file()
+            await self.click(self.button("Работа с файлами"))
+            self.clock.now += 5
+            await self.click(self.button("Создать PDF"))
+            await self.click(self.button("Подтвердить"))
+        self.assertEqual(len(attempts), 1)
+        self.assertIn("Telegram не подтвердил", self.session.requests[-1].text)

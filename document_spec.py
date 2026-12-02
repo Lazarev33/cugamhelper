@@ -88,8 +88,8 @@ def operation(name, flag, kinds, capability="", multiple=False, notice=""):
 OPERATIONS = {
     "photo_pdf": operation("Создать PDF", "create_pdf", IMAGE_KINDS, multiple=True),
     "photo_word": operation("Создать Word с изображениями", "create_word", IMAGE_KINDS, multiple=True),
-    "txt_pdf": operation("Создать PDF", "create_pdf", {"txt"}, "font"),
-    "txt_word": operation("Создать Word", "create_word", {"txt"}),
+    "txt_pdf": operation("Создать PDF", "create_pdf", {"txt", "csv"}, "font"),
+    "txt_word": operation("Создать Word", "create_word", {"txt", "csv"}),
     "office_pdf": operation("Конвертировать в PDF", "office_pdf", OFFICE_KINDS, "office",
                             notice="Без исходных шрифтов разметка может отличаться."),
     "slides_png": operation("Экспортировать слайды PNG", "office_pdf", {"pptx", "odp"}, "office",

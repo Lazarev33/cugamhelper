@@ -3,6 +3,7 @@
 import asyncio
 from base64 import b64decode
 from dataclasses import asdict
+from io import BytesIO
 from pathlib import PurePath
 import re
 from secrets import token_hex
@@ -17,6 +18,7 @@ from aiogram.types import BufferedInputFile, InlineKeyboardMarkup, InlineKeyboar
 
 from document_ipc import exchange
 from document_spec import OPERATIONS, load_limits
+from protection import send_permission
 
 MIB = 1024**2
 FORMATS = {"pdf","docx","txt","xlsx","csv","zip","png","jpg","webp"}
@@ -188,7 +190,7 @@ def register(dp):
         if not data.get("nonce"):
             return
         try:
-            limits = load_limits()
+                limits = load_limits()
         except (ValueError, OSError):
             guard.service(uid, lambda: message.answer("Настройки обработки файлов недоступны."))
             return
@@ -244,8 +246,8 @@ def register(dp):
             if "operation" not in data:
                 raise ValueError
             opts = parse_options(message.text, data.get("opts", {}))
-            await state.update_data(opts=opts)
-            data["opts"] = opts
+            data.update(opts=opts, nonce=token_hex(6))
+            await state.set_data(data)
             guard.service(uid, lambda: confirm_screen(message, data))
         except ValueError:
             guard.service(uid, lambda: message.answer("Проверь номера, диапазоны и параметры.", reply_markup=keyboard(
@@ -360,6 +362,11 @@ def register(dp):
                 not data.get("kinds") or op not in dict(choices(guard.features, data["kinds"], data["caps"]))):
             await query.answer("Действие недоступно.")
             return
+        required = {"pdf_extract":"pages", "pdf_remove":"pages", "pdf_order":"pages",
+                    "pdf_rotate":"rotation", "image_resize":"width"}
+        if op in required and required[op] not in data.get("opts", {}):
+            await query.answer("Сначала укажи параметры операции.", show_alert=True)
+            return
         current = guard.state(uid)
         if slot.locked() or not current or guard.remaining(current, "heavy"):
             await query.answer("Document Center занят. Попробуй позже.")
@@ -420,7 +427,11 @@ def register(dp):
                 if op.startswith("ocr_"):
                     caption += "\nOCR может ошибаться. Проверь по оригиналу."
                 await check()
-                await message.answer_document(BufferedInputFile(content, filename="Cugam-result." + fmt), caption=caption)
+                permission = send_permission.set(lambda: permitted(guard.features))
+                try:
+                    await message.answer_document(BufferedInputFile(content, filename="Cugam-result." + fmt), caption=caption)
+                finally:
+                    send_permission.reset(permission)
             except (ValueError, KeyError, TypeError, OSError, asyncio.TimeoutError, TelegramAPIError) as error:
                 await check()
                 if isinstance(error, TelegramAPIError):
@@ -444,9 +455,6 @@ def register(dp):
             await query.answer("Проверяю формат." if op == "inspect" else "Обработка поставлена в очередь.")
         else:
             await query.answer("Очередь занята.")
-
-
-from io import BytesIO
 
 
 class Download(BytesIO):

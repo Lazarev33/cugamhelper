@@ -1,6 +1,7 @@
 """Распознавание формата и валидация контейнеров внутри worker."""
 
-from io import BytesIO
+import csv
+from io import BytesIO, StringIO
 from pathlib import PurePosixPath
 import re
 from zipfile import BadZipFile, ZipFile
@@ -168,6 +169,16 @@ def detect(raw, limits: Limits, hint=""):
         if hint not in {"txt", "csv"}:
             raise
         text = decode_text(raw, "cp1251")
-    # TXT и CSV без сигнатуры: нужен хотя бы один разделитель с двумя колонками.
-    sample = text.partition("\n")[0]
-    return ("csv" if hint == "csv" and any(c in sample for c in ",;\t") else "txt"), None
+    # Текст без сигнатуры может представлять таблицу. Расширение помогает только для одной строки.
+    lines = text[:8192].splitlines()[:10]
+    if len(text) > 8192 and len(lines) < 10:
+        lines = lines[:-1]
+    if len(lines) >= 2 or (lines and hint == "csv"):
+        for separator in (",", ";", "\t"):
+            try:
+                widths = {len(row) for row in csv.reader(StringIO("\n".join(lines)), delimiter=separator, strict=True)}
+            except csv.Error:
+                continue
+            if len(widths) == 1 and next(iter(widths)) >= 2:
+                return "csv", None
+    return "txt", None
