@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile, ZIP_DEFLATED
 
-from aiogram.methods import SendDocument
+from aiogram.methods import SendDocument, SendMessage
 from aiogram.fsm.storage.base import StorageKey
 from docx import Document
 from lxml import etree
@@ -140,7 +140,42 @@ class ProcessingTests(unittest.TestCase):
                    side_effect=AssertionError("XLSX worksheet must not touch disk")):
             r=process({"mode":"align","limit":50,"items":[item("xlsx",source,a="A",b="B",link="C",header=1)]})
         s=load_workbook(BytesIO(b64decode(r["outputs"][0]["data"]))).active
-        self.assertEqual(list(s.values)[1:],[("02","02","Y"),("A","A","X"),("A",None,None),(None,"Z","Q")])
+        self.assertEqual(list(s.values)[9:],[("02","02","Y"),("A","A","X"),("A",None,None),(None,"Z","Q")])
+        self.assertEqual(tuple(cell.value for cell in s[9]), ("Key", "Counted", "Bin"))
+        self.assertEqual(tuple(s.cell(row, 2).value for row in range(2, 8)), (3, 3, 2, 1, 1, 0.6667))
+
+    def test_integrated_report_is_reusable_and_classifies_mismatches(self):
+        cases = ((["002", " A ", "002"], (3, 3, 3, 0, 0, 1), "match"),
+                 (["002", " A ", "002", "extra"], (3, 4, 3, 0, 1, 1), "missing"),
+                 (["a", "A"], (3, 2, 0, 3, 2, 0), "missing"))
+        for observed, counters, outcome in cases:
+            with self.subTest(observed=observed):
+                book = Workbook()
+                for index, value in enumerate(("002", " A ", "002"), 1):
+                    book.active.cell(index, 2, value)
+                for index, value in enumerate(observed, 1):
+                    book.active.cell(index, 1, value)
+                    cell = book.active.cell(index, 3, "=literal " + str(index))
+                    cell.data_type = "s"
+                original = saved(book)
+
+                def align(data, **options):
+                    output = process({"mode":"align", "limit":50, "items":[item("xlsx", data, **options)]})
+                    return b64decode(output["outputs"][0]["data"])
+
+                first = align(original, a="B", b="A", link="C")
+                sheet = load_workbook(BytesIO(first)).active
+                self.assertEqual(sheet["A1"].value, "ОТЧЁТ О СВЕРКЕ")
+                self.assertEqual(sheet["A1"].font.color.rgb, "FFFFFFFF")
+                self.assertEqual(sheet["A9"].fill.fgColor.rgb, "FF244A63")
+                self.assertEqual(sheet.freeze_panes, "A10")
+                self.assertEqual([sheet.cell(i, 2).value for i in range(10, 13)], ["002", " A ", "002"])
+                self.assertEqual(tuple(sheet.cell(row, 2).value for row in range(2, 8)), counters)
+                self.assertEqual(sheet["A7"].fill.fgColor.rgb, "FFCDEBD9" if outcome == "match" else "FFF8D5D5")
+                self.assertTrue(all(cell.data_type != "f" for row in sheet for cell in row))
+                repeated = load_workbook(BytesIO(align(first))).active
+                self.assertEqual(list(repeated.values), list(sheet.values))
+                self.assertEqual(load_workbook(BytesIO(original)).active["B1"].value, "002")
 
     def test_docx_and_mixed_reference(self):
         d=Document()
@@ -161,6 +196,30 @@ class ProcessingTests(unittest.TestCase):
 
 
 class TelegramProcessing(TelegramCase):
+    async def test_alignment_delivers_only_the_xlsx_report_with_buttons(self):
+        book = Workbook()
+        book.active.append(["002", "001"])
+        book.active.append(["001", "002"])
+        source = saved(book)
+
+        async def download(file_id, destination):
+            destination.write(source)
+
+        await self.click("data:align")
+        before = len(self.session.requests)
+        with patch.object(self.bot, "download", side_effect=download):
+            await self.feed(message={"message_id": 6, "date": 1, "chat": {"id": 42, "type": "private"},
+                "from": {"id": 42, "first_name": "A", "is_bot": False},
+                "document": {"file_id": "example", "file_unique_id": "u", "file_name": "stock.xlsx"}})
+        outgoing = [message for message in self.session.requests[before:] if isinstance(message, (SendDocument, SendMessage))]
+        self.assertEqual(len(outgoing), 1)
+        result = outgoing[0]
+        self.assertIsInstance(result, SendDocument)
+        self.assertEqual(result.caption, "Сверка завершена")
+        self.assertEqual([b.text for row in result.reply_markup.inline_keyboard for b in row],
+                         ["Повторить", "Обработка данных"])
+        self.assertEqual(load_workbook(BytesIO(result.document.data)).active["B4"].value, 2)
+
     async def test_direct_text_offer_and_stale_button(self):
         await self.send("B\nA\n\nA\nB")
         prompt = self.session.requests[-1]

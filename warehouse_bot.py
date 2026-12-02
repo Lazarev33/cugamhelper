@@ -489,11 +489,18 @@ def register(dp, clean):
                     actions.append(("Повторить", f"again:{repeat}"))
                 if policy.data:
                     actions.append(("Обработка данных", "data:home"))
-                report = result["report"] + f"\nСообщений с результатом: {total}. Доставка результата отдельными сообщениями."
-                report_document = len(report.encode("utf-16-le")) > 8192
                 keyboard = keys(*actions) if actions else None
                 await ensure_current()
                 timeout = remaining()
+                if mode == "align" and kinds == ("xlsx",):
+                    if total != 1 or result["outputs"][0]["kind"] != "xlsx" or not isinstance(outputs[0], BufferedInputFile):
+                        raise ValueError("Не удалось собрать XLSX с отчётом.")
+                    sending = True
+                    await asyncio.wait_for(bot.send_document(chat_id, outputs[0], caption="Сверка завершена",
+                                                               parse_mode=None, reply_markup=keyboard), timeout)
+                    return
+                report = result["report"] + f"\nСообщений с результатом: {total}. Доставка результата отдельными сообщениями."
+                report_document = len(report.encode("utf-16-le")) > 8192
                 sending = True
                 if report_document:
                     request = bot.send_document(chat_id, BufferedInputFile(report.encode(), filename="Отчёт.txt"),
