@@ -32,7 +32,10 @@ def result(key=None, first=None, second=None, **values):
 
 class Fixture:
     def create(self, path, clock=time.time):
-        service = Infrastructure(path, settings=lambda: Settings(owner_telegram_id=OWNER), clock=clock)
+        feature_path = path.with_name("features.json")
+        feature_path.write_text('{"data_sort": false}', encoding="utf-8")
+        service = Infrastructure(path, settings=lambda: Settings(owner_telegram_id=OWNER), clock=clock,
+                                 seed=lambda: ["SYNTHETIC-001"], feature_path=feature_path)
         service.prepare()
         with service.repository() as repo:
             service.put_meta(repo, "bot_username", "SyntheticHelperBot")
@@ -135,6 +138,8 @@ class ApiTest(Fixture, TestCase):
         with self.service.repository() as repo:
             features = IntegrationFeatures(self.service)
             current = features.current().options()
+            self.assertFalse(current["data_sort"])
+            self.assertTrue(current["barcode_catalog"])
             write_common(repo.db, {**current,"barcode_catalog":False}, revision(current), features.legacy.current)
         self.assertEqual(self.client.get(url, headers=auth).json()["items"], [])
         self.assertFalse(self.client.get(PREFIX + "/features", headers=auth).json()["android"]["catalog_sync"])
@@ -303,7 +308,8 @@ class ExportTests(Fixture, IsolatedAsyncioTestCase):
             old = Catalog(path, OWNER, seed=lambda:["CODeX"])
             old.change_employee(OWNER, EMPLOYEE, "give")
             old.close()
-            service = Infrastructure(path, settings=lambda: Settings(owner_telegram_id=OWNER))
+            service = Infrastructure(path, settings=lambda: Settings(owner_telegram_id=OWNER),
+                                     seed=lambda: [], feature_path=path.with_name("features.json"))
             service.prepare()
             service.prepare()
             with sqlite3.connect(path.with_name(path.name + ".pre-infrastructure.bak")) as snapshot:

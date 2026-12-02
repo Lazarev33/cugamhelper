@@ -23,7 +23,7 @@ from document_engine import execute
 from document_ipc import pack, unpack
 from document_media import FONT
 from document_office import capabilities, run_tool
-from document_spec import DOC_KEYS
+from document_spec import DOC_KEYS, load_limits
 from document_validation import DocumentError
 from features import DEFAULT_FEATURES, Features
 from test_bot import TelegramCase, USER
@@ -229,6 +229,14 @@ class DocumentEngineTests(unittest.TestCase):
 
 
 class DocumentTelegramTests(TelegramCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        work = TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        path = Path(work.name) / "document-limits.json"
+        path.write_text('{"images": 2}', encoding="utf-8")
+        self.enterContext(patch("document_bot.load_limits", side_effect=lambda: load_limits(path)))
+
     def button(self, title):
         for method in reversed(self.session.requests):
             for row in getattr(getattr(method, "reply_markup", None), "inline_keyboard", []):
@@ -273,6 +281,9 @@ class DocumentTelegramTests(TelegramCase):
         from bot import dp
         state = dp.fsm.get_context(bot=self.bot, chat_id=42, user_id=42)
         self.assertEqual([entry["id"] for entry in (await state.get_data())["files"]], ["test-20","test-21"])
+        await self.file(22, "synthetic", "png")
+        self.assertIn("Лимит", self.session.requests[-1].text)
+        self.assertEqual(len((await state.get_data())["files"]), 2)
         self.clock.now += 4
         await self.click(self.button("Отмена"))
         self.assertIsNone(await state.get_state())

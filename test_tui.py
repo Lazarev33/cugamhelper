@@ -15,8 +15,12 @@ class TerminalPanel(unittest.TestCase):
     def setUp(self):
         root = TemporaryDirectory()
         self.addCleanup(root.cleanup)
-        self.path = Path(root.name) / "features.json"
-        config = patch.object(cli, "FEATURES_PATH", self.path)
+        directory = Path(root.name)
+        self.path = directory / "features.json"
+        settings = directory / "settings.json"
+        settings.write_text('{"owner_telegram_id": 42, "barcode_mode": "document"}', encoding="utf-8")
+        config = patch.multiple(cli, FEATURES_PATH=self.path, SETTINGS_PATH=settings,
+                                DB=directory / "catalog.sqlite3")
         config.start()
         self.addCleanup(config.stop)
         self.window = MagicMock()
@@ -87,3 +91,7 @@ class TerminalPanel(unittest.TestCase):
               patch.object(cli, "run", return_value=True) as run):
             self.assertEqual(cli.main(), 0)
         run.assert_called_once_with("status")
+
+    def test_telegram_settings_use_explicit_fixture(self):
+        self.ui.open("telegram")
+        self.assertIn("document", repr(self.ui.page_content()))
