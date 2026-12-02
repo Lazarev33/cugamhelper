@@ -105,7 +105,7 @@ for unit in cugam-api.service cugam-document.socket cugam-convert.socket; do
     ! systemctl is-active --quiet "$unit" || exit 1
 done
 sudo sha256sum --check "$RUNNER_TEMP/cugam-config.sha256"
-sudo cmp <(cat "$RUNNER_TEMP/cugam-permissions.before") <(sudo stat -c '%a %u %g %n' "$cfg" "$cfg"/{bot.env,settings.json,barcodes.json,features.json,document-limits.json} "$data" "$data/catalog.sqlite3")
+sudo stat -c '%a %u %g %n' "$cfg" "$cfg"/{bot.env,settings.json,barcodes.json,features.json,document-limits.json} "$data" "$data/catalog.sqlite3" | diff - "$RUNNER_TEMP/cugam-permissions.before"
 echo AUTOMATIC_ROLLBACK_TO_RUNNING_V2_7_6_OK
 
 sudo rm "$lab/fail-candidate"

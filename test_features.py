@@ -49,7 +49,8 @@ class FeatureConfigTests(unittest.TestCase):
             old = reader.current()
             desired = old.options()
             desired["data_sort"] = False
-            with (patch.object(cli, "FEATURES_PATH", path), patch.object(deployment, "LOCK_FILE", lock),
+            with (patch.multiple(cli, FEATURES_PATH=path, DB=root / "catalog.sqlite3"),
+                  patch.object(deployment, "LOCK_FILE", lock),
                   patch.object(cli.grp, "getgrnam"), patch.object(cli.os, "fchown")):
                 new = cli.save_features(desired, old)
                 self.assertEqual(path.stat().st_mode & 0o777, 0o640)
